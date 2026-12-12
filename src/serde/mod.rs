@@ -13,6 +13,14 @@
 //!   are not, and parses back to the identical bytes.
 //! - **Binary formats** (postcard, bincode, CBOR, `MessagePack`) get `serialize_bytes`, which is
 //!   compact and needs no escaping at all.
+//!
+//! [`BitArray`] serializes as booleans, so a stored byte other than `0` or `1` comes back as `1`.
+//!
+//! Deserializing rejects values that would save into a file that reads back differently: parameter
+//! curves of unequal length, an event command with code `0`, a move command with a string or parameter its code does
+//! not carry and an unknown chunk with id `0` (trailing empty strings in [`StrList`] are trimmed). One exception:
+//! an unknown chunk whose `id` collides with one of its owning struct's known field or companion ids is still
+//! accepted and will overwrite or be dropped on reload.
 
 use crate::{
     field::{BitArray, DbStr, List, Packed, PackedPrim, UnindexedList},
@@ -106,7 +114,7 @@ impl<'de> Visitor<'de> for BytesVisitor {
     }
 
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
-        let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
         while let Some(byte) = seq.next_element::<u8>()? {
             out.push(byte);
         }
@@ -119,6 +127,14 @@ fn deserialize_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u
         deserializer.deserialize_str(BytesVisitor)
     } else {
         deserializer.deserialize_byte_buf(BytesVisitor)
+    }
+}
+
+/// An unknown chunk's id: `0` would terminate the chunk stream it is written into.
+pub fn nonzero_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    match u32::deserialize(deserializer)? {
+        0 => Err(serde::de::Error::custom("unknown chunk id must not be 0")),
+        id => Ok(id),
     }
 }
 
@@ -176,7 +192,12 @@ impl Serialize for StrList<'_> {
 
 impl<'de, 'a> Deserialize<'de> for StrList<'a> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Vec::<DbStr<'a>>::deserialize(deserializer).map(StrList)
+        let mut items = Vec::<DbStr<'a>>::deserialize(deserializer)?;
+        // Trailing empty strings are dropped on save/reload.
+        while items.last().is_some_and(DbStr::is_empty) {
+            items.pop();
+        }
+        Ok(StrList(items))
     }
 }
 
@@ -322,24 +343,45 @@ via_remote_de! {
     DatabaseVersion => plain::DatabaseVersionDef::deserialize,
     Rect => plain::RectDef::deserialize,
     Equipment => plain::EquipmentDef::deserialize,
-    Parameters => plain::ParametersDef::deserialize,
+    TreeMap<'_> => plain::TreeMapDef::deserialize,
+}
+
+impl<'de> Deserialize<'de> for Parameters {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let out = plain::ParametersDef::deserialize(deserializer)?;
+        let len = out.maxhp.len();
+        // The file stores no curve lengths: a reader splits the payload six ways.
+        if [&out.maxsp, &out.attack, &out.defense, &out.spirit, &out.agility]
+            .iter()
+            .any(|curve| curve.len() != len)
+        {
+            return Err(serde::de::Error::custom("parameter curves must have equal lengths"));
+        }
+        Ok(out)
+    }
 }
 
 impl<'de> Deserialize<'de> for EventCommand<'_> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        plain::EventCommandDef::deserialize(deserializer)
+        let out = plain::EventCommandDef::deserialize(deserializer)?;
+        if out.code == 0 {
+            return Err(serde::de::Error::custom("event command code 0 would end the list"));
+        }
+        Ok(out)
     }
 }
 
 impl<'de> Deserialize<'de> for MoveCommand<'_> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        plain::MoveCommandDef::deserialize(deserializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for TreeMap<'_> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        plain::TreeMapDef::deserialize(deserializer)
+        let out = plain::MoveCommandDef::deserialize(deserializer)?;
+        let params = [out.parameter_a, out.parameter_b, out.parameter_c];
+        // Writing drops whatever the code does not carry.
+        if (!out.has_string() && !out.string.is_empty()) || params[out.int_count()..].iter().any(|&p| p != 0) {
+            return Err(serde::de::Error::custom(
+                "move command has an operand its code does not carry",
+            ));
+        }
+        Ok(out)
     }
 }
 

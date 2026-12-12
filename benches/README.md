@@ -11,20 +11,13 @@ Both sides read every file into memory once, up front, outside the timed region.
 
 `liblcf`'s public API has no zero-copy, in-memory load entry point - only `Load(std::string_view filename, ...)` or `Load(std::istream&, ...)`. The benchmark uses the `istream` overload, fed by an `istringstream` constructed fresh from the in-memory bytes on every iteration - which copies the buffer. rm2k's `file::load_database`/`load_map` take a `&[u8]` directly and copy nothing. It is a genuine cost of using `liblcf`'s API as a real caller would. It also is not the main story - see [Results](#results).
 
-`liblcf` is built with `LIBLCF_WITH_ICU=OFF` (no ICU dev package was available on the machine this was run on). This does **not** skip encoding conversion - `ReaderUtil::DetectEncodings` just returns a hardcoded `"windows-1252"` instead of running ICU's charset detector, and `Encoder`'s non-ICU path still transcodes every string through Win32's `MultiByteToWideChar`/`WideCharToMultiByte`. So the benchmark still exercises `liblcf`'s real encoding-conversion code path, just without the detection scan - which is itself a supported `liblcf` configuration (`Encoder::Init`, `src/encoder.cpp`), not an approximation.
-
-`rm2k` never transcodes text (see the top-level `README`) - this is exactly the design difference why it's faster.
-
 ## Running it
 
-**Rust side** (from this repo). `RM2K_BENCH_GAME_DIR` must name the game directory; the benchmark panics without it:
+`RM2K_BENCH_GAME_DIR` must name the game directory; the benchmark panics without it:
 
 ```bash
 RM2K_BENCH_GAME_DIR="/path/to/game" cargo bench --bench database_load
 ```
-
-**liblcf side** - liblcf is not vendored in this repo; point the build at your own clone
-(a Windows checkout at `C:\Repos\liblcf` is what was used for the numbers here):
 
 ```bash
 # 1. Build a minimal liblcf static library (no ICU/XML/INI/tools/tests - see Methodology).
@@ -45,6 +38,8 @@ Build this repo's comparison harness against it:
 ```bash
 clang++ -std=c++17 -O3 -DNDEBUG \
     -I /tmp/liblcf/build-bench/src \
+    -I /tmp/liblcf/src \
+    -I /tmp/liblcf/src/generated \
     benches/liblcf_cmp/bench_load.cpp -o benches/liblcf_cmp/bench_load \
     /tmp/liblcf/build-bench/liblcf.a
 
@@ -57,6 +52,8 @@ clang++ -std=c++17 -O3 -DNDEBUG \
 ```bash
 clang++ -std=c++17 -O3 -DNDEBUG -fms-runtime-lib=dll \
     -I /tmp/liblcf/build-bench/src \
+    -I /tmp/liblcf/src \
+    -I /tmp/liblcf/src/generated \
     benches/liblcf_cmp/bench_load.cpp -o benches/liblcf_cmp/bench_load.exe \
     /tmp/liblcf/build-bench/lcf.lib
 
@@ -64,14 +61,11 @@ clang++ -std=c++17 -O3 -DNDEBUG -fms-runtime-lib=dll \
 ./benches/liblcf_cmp/bench_load.exe maps "C:/path/to/game"
 ```
 
-(`-fms-runtime-lib=dll` matters on Windows: clang++ and liblcf's own CMake build must agree on the CRT, or the link fails with a `RuntimeLibrary` mismatch.)
-
 The C++ harness hand-rolls warmup + timed-iteration + min/mean/median/max/stddev, matching criterion's methodology closely enough to compare directly, since no C++ benchmarking framework was already available and pulling one in just for this felt like overkill.
 
 ## Results
 
-Measured on an AMD Ryzen 5 2600 (6-core), Windows, both sides built `-O3`/`release` with LTO.
-liblcf commit as checked out in `C:\Repos\liblcf` at benchmark time; rm2k-lib as of this commit.
+Measured on an AMD Ryzen 5 2600 (6-core), Windows, both sides built `-O3`/`release`.
 
 | Benchmark                                      | rm2k-lib                           | liblcf          | Speedup   |
 | ---------------------------------------------- | ---------------------------------- | --------------- | --------- |

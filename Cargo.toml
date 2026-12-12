@@ -15,24 +15,33 @@ readme = "README.md"
 exclude = [
     "/.gitignore",
     "/.gitattributes",
-    "/.clang-format",
-    "/.clang-tidy",
-    "/rustfmt.toml",
+    "/.github",
+    "/examples",
     "/benches",
+    "/tests",
+    "/CHANGELOG.md",
+    "/rustfmt.toml",
+    "/clippy.toml",
 ]
 
 [workspace]
-members = ["capi", "wasm"]
+members = [".", "capi", "fuzz", "wasm"]
+resolver = "3"
 
 [workspace.package]
-version = "1.2.0"
-edition = "2021"
-rust-version = "1.81.0"
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.85.0"
 authors = ["savannstm <savannstm@gmail.com>"]
 description = "Reads and writes the RPG Maker 2000/2003 LCF binary formats (LDB, LMU, LMT, LSD)."
 license = "WTFPL"
 repository = "https://github.com/RPG-Maker-Translation-Tools/rm2k-lib"
 homepage = "https://crates.io/crates/rm2k-lib"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
 
 [lib]
 name = "rm2k"
@@ -47,15 +56,15 @@ std = ["alloc"]
 serde = ["alloc", "dep:serde"]
 
 [dependencies]
-serde = { version = "1.0.229", optional = true, default-features = false, features = [
+serde = { version = "1.0.230", optional = true, default-features = false, features = [
     "alloc",
     "derive",
 ] }
-thiserror = { version = "2.0.21", default-features = false }
 
 [dev-dependencies]
 ciborium = "0.2.2"
-serde_json = { version = "1.0.154", default-features = false, features = [
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
+serde_json = { version = "1.0.157", default-features = false, features = [
     "alloc",
 ] }
 yaml_serde = "0.10.7"
@@ -86,18 +95,6 @@ name = "malformed"
 required-features = ["alloc"]
 
 [[test]]
-name = "wire"
-
-[[test]]
-name = "cursor"
-
-[[test]]
-name = "sink"
-
-[[test]]
-name = "event"
-
-[[test]]
 name = "field"
 required-features = ["alloc"]
 
@@ -125,6 +122,10 @@ required-features = ["alloc"]
 name = "treemap"
 required-features = ["alloc"]
 
+[[test]]
+name = "golden"
+required-features = ["alloc"]
+
 [[example]]
 name = "fixture_check"
 required-features = ["std"]
@@ -143,3 +144,26 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+[profile.dist]
+inherits = "release"
+opt-level = 2
+debug = 2
+
+[profile.opt]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.size]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[lints]
+workspace = true

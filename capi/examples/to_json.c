@@ -1,4 +1,5 @@
-#include "rm2k.h"
+#include <rm2k/rm2k.h>
+
 #include "yyjson/yyjson.h"
 
 #include <stdio.h>
@@ -16,7 +17,7 @@ static uint8_t* host_alloc(size_t size, size_t align) {
     if (align <= 16) {
         return (uint8_t*)malloc(size);
     }
-#if defined(_WIN32)
+#ifdef _WIN32
     return (uint8_t*)_aligned_malloc(size, align);
 #else
     size_t rounded = (size + align - 1) & ~(align - 1);
@@ -30,7 +31,7 @@ static void host_free(uint8_t* ptr, size_t size, size_t align) {
         free(ptr);
         return;
     }
-#if defined(_WIN32)
+#ifdef _WIN32
     _aligned_free(ptr);
 #else
     free(ptr);
@@ -38,42 +39,43 @@ static void host_free(uint8_t* ptr, size_t size, size_t align) {
 }
 
 static uint8_t* read_file(const char* path, size_t* out_len) {
-    FILE* f = fopen(path, "rb");
-    if (!f)
+    FILE* file = fopen(path, "rb");
+    if (!file) {
         return NULL;
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    }
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
     if (size < 0) {
-        fclose(f);
+        fclose(file);
         return NULL;
     }
     uint8_t* buf = malloc((size_t)size ? (size_t)size : 1);
     if (!buf) {
-        fclose(f);
+        fclose(file);
         return NULL;
     }
-    size_t got = fread(buf, 1, (size_t)size, f);
-    fclose(f);
+    size_t got = fread(buf, 1, (size_t)size, file);
+    fclose(file);
     *out_len = got;
     return buf;
 }
 
 /* Latin-1 -> UTF-8, one code point per input byte. Caller frees with free(). */
 static char* latin1_to_utf8(const uint8_t* data, size_t len, size_t* out_len) {
-    char* buf = malloc(len * 2 + 1);
-    size_t w = 0;
-    for (size_t i = 0; i < len; i++) {
-        uint8_t b = data[i];
-        if (b < 0x80) {
-            buf[w++] = (char)b;
+    char* buf = malloc((len * 2) + 1);
+    size_t width = 0;
+    for (size_t idx = 0; idx < len; idx++) {
+        uint8_t byte = data[idx];
+        if (byte < 0x80) {
+            buf[width++] = (char)byte;
         } else {
-            buf[w++] = (char)(0xC0 | (b >> 6));
-            buf[w++] = (char)(0x80 | (b & 0x3F));
+            buf[width++] = (char)(0xC0 | (byte >> 6));
+            buf[width++] = (char)(0x80 | (byte & 0x3F));
         }
     }
-    buf[w] = '\0';
-    *out_len = w;
+    buf[width] = '\0';
+    *out_len = width;
     return buf;
 }
 
@@ -96,26 +98,27 @@ static const Rm2kDbList LIST_IDS[] = {
 };
 #define LIST_COUNT (sizeof(LIST_IDS) / sizeof(LIST_IDS[0]))
 
-static yyjson_mut_doc* build_database_json(const Rm2kDatabase* db) {
+static yyjson_mut_doc* build_database_json(const Rm2kDatabase* database) {
     yyjson_mut_doc* doc = yyjson_mut_doc_new(NULL);
     yyjson_mut_val* root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
 
-    yyjson_mut_obj_add_str(doc, root, "engine", rm2k_database_engine(db) == RM2K_ENGINE_R2K3 ? "2k3" : "2k");
-    add_bytes(doc, root, "header", rm2k_database_header(db));
+    yyjson_mut_obj_add_str(doc, root, "engine", rm2k_database_engine(database) == RM2K_ENGINE_R2K3 ? "2k3" : "2k");
+    add_bytes(doc, root, "header", rm2k_database_header(database));
 
     yyjson_mut_val* lists = yyjson_mut_obj(doc);
     yyjson_mut_obj_add_val(doc, root, "lists", lists);
 
-    for (size_t l = 0; l < LIST_COUNT; l++) {
+    for (size_t list_idx = 0; list_idx < LIST_COUNT; list_idx++) {
         yyjson_mut_val* arr = yyjson_mut_arr(doc);
-        yyjson_mut_obj_add_val(doc, lists, LIST_NAMES[l], arr);
+        yyjson_mut_obj_add_val(doc, lists, LIST_NAMES[list_idx], arr);
 
-        size_t count = rm2k_database_list_len(db, LIST_IDS[l]);
-        for (size_t i = 0; i < count; i++) {
+        size_t count = rm2k_database_list_len(database, LIST_IDS[list_idx]);
+        for (size_t idx = 0; idx < count; idx++) {
             Rm2kNamed entry;
-            if (!rm2k_database_list_get(db, LIST_IDS[l], i, &entry))
+            if (!rm2k_database_list_get(database, LIST_IDS[list_idx], idx, &entry)) {
                 break;
+            }
 
             yyjson_mut_val* item = yyjson_mut_arr_add_obj(doc, arr);
             yyjson_mut_obj_add_int(doc, item, "id", entry.id);
@@ -143,10 +146,10 @@ int main(int argc, char** argv) {
 
     Rm2kDiagnostics* diagnostics = rm2k_diagnostics_new();
     Rm2kError error = RM2K_ERROR_OK;
-    Rm2kDatabase* db = rm2k_database_load(data, len, diagnostics, &error);
+    Rm2kDatabase* database = rm2k_database_load(data, len, diagnostics, &error);
     free(data);
 
-    if (!db) {
+    if (!database) {
         fprintf(stderr, "load failed: error %d\n", (int)error);
         rm2k_diagnostics_free(diagnostics);
         return 1;
@@ -156,20 +159,20 @@ int main(int argc, char** argv) {
     if (diag_count > 0) {
         fprintf(stderr, "%zu diagnostic(s) while loading:\n", diag_count);
         for (size_t i = 0; i < diag_count; i++) {
-            Rm2kDiagnostic d;
-            if (rm2k_diagnostics_get(diagnostics, i, &d)) {
+            Rm2kDiagnostic diag;
+            if (rm2k_diagnostics_get(diagnostics, i, &diag)) {
                 fprintf(
                     stderr,
                     "  chunk 0x%x @ offset %u: %s\n",
-                    d.chunk_id,
-                    d.offset,
-                    rm2k_diagnostic_kind_name(d.kind)
+                    diag.chunk_id,
+                    diag.offset,
+                    rm2k_diagnostic_kind_name(diag.kind)
                 );
             }
         }
     }
 
-    yyjson_mut_doc* doc = build_database_json(db);
+    yyjson_mut_doc* doc = build_database_json(database);
 
     FILE* out = stdout;
     if (argc >= 3) {
@@ -177,21 +180,26 @@ int main(int argc, char** argv) {
         if (!out) {
             fprintf(stderr, "could not open %s for writing\n", argv[2]);
             yyjson_mut_doc_free(doc);
-            rm2k_database_free(db);
+            rm2k_database_free(database);
             rm2k_diagnostics_free(diagnostics);
             return 1;
         }
     }
 
+    int status = 0;
     yyjson_write_err write_err;
     if (!yyjson_mut_write_fp(out, doc, YYJSON_WRITE_PRETTY, NULL, &write_err)) {
         fprintf(stderr, "JSON write failed: %s\n", write_err.msg);
+        status = 1;
     }
 
-    if (out != stdout)
-        fclose(out);
+    // Buffered bytes can still fail to reach their destination here.
+    if ((out != stdout ? fclose(out) : fflush(out)) != 0) {
+        fprintf(stderr, "JSON write failed on close\n");
+        status = 1;
+    }
     yyjson_mut_doc_free(doc);
-    rm2k_database_free(db);
+    rm2k_database_free(database);
     rm2k_diagnostics_free(diagnostics);
-    return 0;
+    return status;
 }

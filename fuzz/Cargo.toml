@@ -2,36 +2,11 @@
 name = "rm2k-lib-fuzz"
 version = "0.0.0"
 publish = false
-edition = "2021"
-
-[package.metadata]
-cargo-fuzz = true
-
-[workspace]
-[[bin]]
-name = "ldb"
-path = "fuzz_targets/ldb.rs"
-test = false
-doc = false
-bench = false
+edition = "2024"
 
 [[bin]]
-name = "lmu"
-path = "fuzz_targets/lmu.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "lsd"
-path = "fuzz_targets/lsd.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "lmt"
-path = "fuzz_targets/lmt.rs"
+name = "load"
+path = "fuzz_targets/load.rs"
 test = false
 doc = false
 bench = false
@@ -51,13 +26,17 @@ doc = false
 bench = false
 
 [[bin]]
-name = "owned"
-path = "fuzz_targets/owned.rs"
+name = "serde"
+path = "fuzz_targets/serde.rs"
 test = false
 doc = false
 bench = false
 
 [dependencies]
-libfuzzer-sys = "0.4.13"
-rm2k-lib = { path = ".." }
+afl = "0.19.2"
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
+rm2k-lib = { path = "..", features = ["serde"] }
 rm2k_capi = { package = "rm2k-capi", path = "../capi" }
+
+[lints]
+workspace = true

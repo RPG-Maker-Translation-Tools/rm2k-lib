@@ -1,27 +1,26 @@
-#![no_main]
 //! Drives the C ABI the way a C caller does. Every loader must accept its input and every save must
 //! return without crashing. For a clean load, the save must also load and save to the same bytes;
 //! recovered input is exempt, since its output need not be stable. Then every walker is run over
 //! the input's body, in every event scope, and every accessor is read, so the sanitizer checks the
 //! pointers and lengths they lend out.
-use libfuzzer_sys::fuzz_target;
 use rm2k_capi::{
-    Rm2kBytes, Rm2kChunk, Rm2kChunkIter, Rm2kCommandList, Rm2kCommandLists, Rm2kDbList, Rm2kDiagnostic,
-    Rm2kDiagnostics, Rm2kEngine, Rm2kError, Rm2kEventCommand, Rm2kEventCommands, Rm2kEventScope, Rm2kListItem,
-    Rm2kListWalker, Rm2kNamed, RM2K_DIAG_UNKNOWN_CHUNK, rm2k_buffer_free, rm2k_chunk_find, rm2k_chunk_iter_init, rm2k_chunk_iter_next,
-    rm2k_command_lists_init, rm2k_command_lists_next, rm2k_database_free, rm2k_database_list_get,
-    rm2k_database_list_len, rm2k_database_load, rm2k_database_save, rm2k_diagnostic_kind_name, rm2k_diagnostics_count,
-    rm2k_diagnostics_free, rm2k_diagnostics_get, rm2k_diagnostics_new, rm2k_event_command_param,
-    rm2k_event_commands_init, rm2k_event_commands_next, rm2k_list_walker_init, rm2k_list_walker_next, rm2k_map_free,
-    rm2k_map_load, rm2k_map_save, rm2k_save_free, rm2k_save_load, rm2k_save_save, rm2k_split_header,
-    rm2k_tree_map_free, rm2k_tree_map_load, rm2k_tree_map_save,
+    RM2K_DIAG_UNKNOWN_CHUNK, Rm2kBytes, Rm2kChunk, Rm2kChunkIter, Rm2kCommandList, Rm2kCommandLists, Rm2kDbList,
+    Rm2kDiagnostic, Rm2kDiagnostics, Rm2kEngine, Rm2kError, Rm2kEventCommand, Rm2kEventCommands, Rm2kEventScope,
+    Rm2kListItem, Rm2kListWalker, Rm2kNamed, rm2k_buffer_free, rm2k_chunk_find, rm2k_chunk_iter_init,
+    rm2k_chunk_iter_next, rm2k_command_lists_init, rm2k_command_lists_next, rm2k_database_engine, rm2k_database_free,
+    rm2k_database_header, rm2k_database_list_get, rm2k_database_list_len, rm2k_database_load, rm2k_database_save,
+    rm2k_diagnostic_kind_name, rm2k_diagnostics_count, rm2k_diagnostics_free, rm2k_diagnostics_get,
+    rm2k_diagnostics_new, rm2k_event_command_param, rm2k_event_command_params, rm2k_event_commands_init,
+    rm2k_event_commands_next, rm2k_list_walker_init, rm2k_list_walker_next, rm2k_map_free, rm2k_map_header,
+    rm2k_map_load, rm2k_map_save, rm2k_save_free, rm2k_save_header, rm2k_save_load, rm2k_save_save, rm2k_split_header,
+    rm2k_tree_map_free, rm2k_tree_map_header, rm2k_tree_map_load, rm2k_tree_map_save,
 };
 use std::{hint::black_box, ptr, slice};
 
 /// Copies out the buffer a `*_save` call returned, then frees it. `None` if the save failed.
 fn saved(save: impl FnOnce(*mut usize) -> *mut u8) -> Option<Vec<u8>> {
     let mut len = 0usize;
-    let ptr = save(&mut len as *mut usize);
+    let ptr = save(&raw mut len);
     if ptr.is_null() {
         return None;
     }
@@ -43,7 +42,7 @@ fn recovered(diagnostics: *const Rm2kDiagnostics) -> bool {
                 len: 0,
             },
         };
-        let found = unsafe { rm2k_diagnostics_get(diagnostics, index, &mut diagnostic) };
+        let found = unsafe { rm2k_diagnostics_get(diagnostics, index, &raw mut diagnostic) };
         found && diagnostic.kind != RM2K_DIAG_UNKNOWN_CHUNK
     })
 }
@@ -61,22 +60,24 @@ fn touch(bytes: Rm2kBytes) {
 /// Loads and saves for both engines, checking for crashes. Reloading and the stability check run only
 /// for a clean load: a recovered load is corrupt input, and its output is not required to be stable.
 macro_rules! round_trip {
-    ($load:ident, $save:ident, $free:ident, $data:expr) => {{
+    ($load:ident, $save:ident, $header:ident, $free:ident, $data:expr) => {{
         let mut err = Rm2kError::Ok;
         let diag = rm2k_diagnostics_new();
         let handle = unsafe { $load($data.as_ptr(), $data.len(), diag, &mut err) };
         let corrupt = recovered(diag);
         unsafe { rm2k_diagnostics_free(diag) };
         if !handle.is_null() {
+            touch(unsafe { $header(handle) });
             for engine in [Rm2kEngine::R2K, Rm2kEngine::R2K3] {
-                let first = saved(|len| unsafe { $save(handle, engine, true, len) });
+                let first = saved(|len| unsafe { $save(handle, engine as u8, true, len) });
                 if corrupt {
                     continue;
                 }
                 let first = first.expect("a clean load must save");
                 let reloaded = unsafe { $load(first.as_ptr(), first.len(), ptr::null_mut(), &mut err) };
                 assert!(!reloaded.is_null(), "own output must load");
-                let second = saved(|len| unsafe { $save(reloaded, engine, true, len) }).expect("a clean load must save");
+                let second =
+                    saved(|len| unsafe { $save(reloaded, engine as u8, true, len) }).expect("a clean load must save");
                 assert!(first == second, "{engine:?}: save is not stable");
                 unsafe { $free(reloaded) };
             }
@@ -98,12 +99,12 @@ fn walk_body(body: &[u8], diag: *mut Rm2kDiagnostics) {
         },
     };
     if unsafe { rm2k_chunk_iter_init(chunks.as_mut_ptr(), body.as_ptr(), body.len(), 0) } {
-        while unsafe { rm2k_chunk_iter_next(chunks.as_mut_ptr(), diag, &mut chunk) } {
+        while unsafe { rm2k_chunk_iter_next(chunks.as_mut_ptr(), diag, &raw mut chunk) } {
             touch(chunk.data);
         }
     }
 
-    let _ = unsafe { rm2k_chunk_find(body.as_ptr(), body.len(), 0, 0x51, diag, &mut chunk) };
+    let _ = unsafe { rm2k_chunk_find(body.as_ptr(), body.len(), 0, 0x51, diag, &raw mut chunk) };
 
     let mut walker = std::mem::MaybeUninit::<Rm2kListWalker>::uninit();
     if unsafe { rm2k_list_walker_init(walker.as_mut_ptr(), body.as_ptr(), body.len(), 0, diag) } {
@@ -115,7 +116,7 @@ fn walk_body(body: &[u8], diag: *mut Rm2kDiagnostics) {
                 len: 0,
             },
         };
-        while unsafe { rm2k_list_walker_next(walker.as_mut_ptr(), diag, &mut item) } {
+        while unsafe { rm2k_list_walker_next(walker.as_mut_ptr(), diag, &raw mut item) } {
             touch(item.body);
         }
     }
@@ -126,7 +127,7 @@ fn walk_body(body: &[u8], diag: *mut Rm2kDiagnostics) {
         Rm2kEventScope::BattleEvents,
     ] {
         let mut lists = std::mem::MaybeUninit::<Rm2kCommandLists>::uninit();
-        if !unsafe { rm2k_command_lists_init(lists.as_mut_ptr(), scope, body.as_ptr(), body.len(), 0, diag) } {
+        if !unsafe { rm2k_command_lists_init(lists.as_mut_ptr(), scope as u8, body.as_ptr(), body.len(), 0, diag) } {
             continue;
         }
         let mut list = Rm2kCommandList {
@@ -138,7 +139,7 @@ fn walk_body(body: &[u8], diag: *mut Rm2kDiagnostics) {
                 len: 0,
             },
         };
-        while unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), diag, &mut list) } {
+        while unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), diag, &raw mut list) } {
             let mut commands = std::mem::MaybeUninit::<Rm2kEventCommands>::uninit();
             if !unsafe {
                 rm2k_event_commands_init(
@@ -163,29 +164,65 @@ fn walk_body(body: &[u8], diag: *mut Rm2kDiagnostics) {
                     len: 0,
                 },
             };
-            while unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), diag, &mut command) } {
+            while unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), diag, &raw mut command) } {
                 touch(command.string);
-                for index in 0..=command.param_count as usize {
+                let count = command.param_count as usize;
+                let mut params = vec![0i32; count];
+                assert_eq!(
+                    unsafe { rm2k_event_command_params(&raw const command, params.as_mut_ptr(), count) },
+                    count,
+                    "every parameter is read"
+                );
+                // A short buffer must stop the write at its capacity, which ASan checks.
+                let mut short = vec![0i32; count.saturating_sub(1)];
+                black_box(unsafe { rm2k_event_command_params(&raw const command, short.as_mut_ptr(), short.len()) });
+                assert_eq!(
+                    unsafe { rm2k_event_command_params(&raw const command, ptr::null_mut(), count) },
+                    0
+                );
+                for index in 0..=count {
                     let mut value = 0i32;
-                    black_box(unsafe { rm2k_event_command_param(&command, index, &mut value) });
+                    let found = unsafe { rm2k_event_command_param(&raw const command, index, &raw mut value) };
+                    assert_eq!(
+                        found.then_some(value),
+                        params.get(index).copied(),
+                        "parameter {index} of {count}"
+                    );
                 }
             }
         }
     }
 }
 
-fuzz_target!(|data: &[u8]| {
+fn main() {
+    afl::fuzz!(|data: &[u8]| run(data));
+}
+
+fn run(data: &[u8]) {
     let diag = rm2k_diagnostics_new();
 
-    round_trip!(rm2k_database_load, rm2k_database_save, rm2k_database_free, data);
-    round_trip!(rm2k_map_load, rm2k_map_save, rm2k_map_free, data);
-    round_trip!(rm2k_tree_map_load, rm2k_tree_map_save, rm2k_tree_map_free, data);
-    round_trip!(rm2k_save_load, rm2k_save_save, rm2k_save_free, data);
+    round_trip!(
+        rm2k_database_load,
+        rm2k_database_save,
+        rm2k_database_header,
+        rm2k_database_free,
+        data
+    );
+    round_trip!(rm2k_map_load, rm2k_map_save, rm2k_map_header, rm2k_map_free, data);
+    round_trip!(
+        rm2k_tree_map_load,
+        rm2k_tree_map_save,
+        rm2k_tree_map_header,
+        rm2k_tree_map_free,
+        data
+    );
+    round_trip!(rm2k_save_load, rm2k_save_save, rm2k_save_header, rm2k_save_free, data);
 
     // The database's named lists, from a loaded database.
     let mut err = Rm2kError::Ok;
-    let database = unsafe { rm2k_database_load(data.as_ptr(), data.len(), diag, &mut err) };
+    let database = unsafe { rm2k_database_load(data.as_ptr(), data.len(), diag, &raw mut err) };
     if !database.is_null() {
+        black_box(unsafe { rm2k_database_engine(database) });
         for list in [
             Rm2kDbList::Actors,
             Rm2kDbList::Skills,
@@ -200,7 +237,7 @@ fuzz_target!(|data: &[u8]| {
             Rm2kDbList::Attributes,
             Rm2kDbList::CommonEvents,
         ] {
-            let count = unsafe { rm2k_database_list_len(database, list) };
+            let count = unsafe { rm2k_database_list_len(database, list as u8) };
             for index in 0..count {
                 let mut named = Rm2kNamed {
                     id: 0,
@@ -209,7 +246,7 @@ fuzz_target!(|data: &[u8]| {
                         len: 0,
                     },
                 };
-                assert!(unsafe { rm2k_database_list_get(database, list, index, &mut named) });
+                assert!(unsafe { rm2k_database_list_get(database, list as u8, index, &raw mut named) });
                 touch(named.name);
             }
         }
@@ -225,8 +262,13 @@ fuzz_target!(|data: &[u8]| {
         data: ptr::null(),
         len: 0,
     };
-    if unsafe { rm2k_split_header(data.as_ptr(), data.len(), &mut header, &mut body) } {
-        walk_body(unsafe { slice::from_raw_parts(body.data, body.len) }, diag);
+    if unsafe { rm2k_split_header(data.as_ptr(), data.len(), &raw mut header, &raw mut body) } {
+        let body = if body.len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(body.data, body.len) }
+        };
+        walk_body(body, diag);
     }
     // The walkers also see the whole input, as a stream of chunks that does not start with a header.
     walk_body(data, diag);
@@ -242,9 +284,9 @@ fuzz_target!(|data: &[u8]| {
                 len: 0,
             },
         };
-        assert!(unsafe { rm2k_diagnostics_get(diag, index, &mut diagnostic) });
+        assert!(unsafe { rm2k_diagnostics_get(diag, index, &raw mut diagnostic) });
         assert!(!rm2k_diagnostic_kind_name(diagnostic.kind).is_null());
         touch(diagnostic.struct_name);
     }
     unsafe { rm2k_diagnostics_free(diag) };
-});
+}

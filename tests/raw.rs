@@ -1,12 +1,21 @@
 //! Tests for `rm2k::raw` - the hand-written `LcfField` impls that the schema macros build on
 //! top of (`Rect`, `Equipment`, `Parameters`, the event/move command lists, `StrList`, ...).
 
+#![allow(
+    clippy::assert_is_empty,
+    reason = "The assertion directly expresses the expected emptiness."
+)]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
+)]
 use rm2k::{
     Ctx, DbStr, Engine, LcfField, NullSink, Packed,
+    cursor::ENTRY_BUDGET,
     diag::{DiagKind, Diagnostic, SliceSink},
     event::move_code,
     raw::{
-        DatabaseVersion, EmptyBlock, Equipment, EventCommand, EventCommandList, MoveCommand, MoveCommandList,
+        DatabaseVersion, EmptyBlock, Equipment, EventCommand, EventCommandList, GAP_BASE, MoveCommand, MoveCommandList,
         Parameters, Rect, StrList,
     },
 };
@@ -76,7 +85,7 @@ fn parameters_split_the_payload_six_ways() {
 }
 
 #[test]
-fn empty_block_writes_a_header_and_no_payload() {
+fn empty_block_writes_no_payload() {
     let mut buf = Vec::new();
     EmptyBlock.write(&mut buf, Engine::R2K).unwrap();
     assert!(buf.is_empty());
@@ -185,20 +194,26 @@ fn str_list_drops_a_trailing_gap_as_liblcf_does() {
 #[test]
 fn str_list_rejects_an_absurd_gap() {
     // A gap marker claiming a huge run must not turn into a huge allocation. `StrList`'s gap
-    // encoding is `GAP_BASE - run_length` where `GAP_BASE` is 0x8_0000_0000 (an internal, private
-    // constant) - this writes a marker just under that base directly, rather than reaching for
-    // the constant itself.
-    let mut buf = Vec::new();
-    // One entry past the load's budget (`ENTRY_BUDGET`, 2^20), so the run is refused rather than expanded.
-    rm2k::wire::write_varint64(&mut buf, 0x8_0000_0000 - (1 << 20) - 1).unwrap();
-    let mut slots = [Diagnostic::EMPTY; 2];
-    let mut sink = SliceSink::new(&mut slots);
-    let list = {
-        let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-        <StrList as LcfField>::read(&buf, &mut ctx, "T", 1)
-    };
-    assert!(list.0.is_empty());
-    assert_eq!(sink.as_slice()[0].kind, DiagKind::EntryBudgetExhausted);
+    // encoding is `GAP_BASE - run_length`.
+    let cases: [(&str, u64); 2] = [
+        // One entry past the load's budget, so the run is refused rather than expanded.
+        ("one entry past the budget", GAP_BASE - ENTRY_BUDGET - 1),
+        // A gap of 2^33 empty entries. On a 32-bit target it cannot even be a `usize`; on a 64-bit host
+        // it is caught by the budget instead. Either way it must be rejected, not allocated.
+        ("past the address space", GAP_BASE - (1u64 << 33)),
+    ];
+    for (case, marker) in cases {
+        let mut buf = Vec::new();
+        rm2k::wire::write_varint64(&mut buf, marker).unwrap();
+        let mut slots = [Diagnostic::EMPTY; 2];
+        let mut sink = SliceSink::new(&mut slots);
+        let list = {
+            let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+            <StrList as LcfField>::read(&buf, &mut ctx, "T", 1)
+        };
+        assert!(list.0.is_empty(), "{case}");
+        assert_eq!(sink.as_slice()[0].kind, DiagKind::EntryBudgetExhausted, "{case}");
+    }
 }
 
 #[test]
@@ -263,7 +278,7 @@ fn a_string_list_gap_longer_than_its_chunk_is_read_in_full() {
 fn a_gap_marker_at_the_base_is_reported_not_skipped() {
     // `GAP_BASE - 0` names an empty run. The writer never emits one, so the marker is corrupt.
     let mut buf = Vec::new();
-    rm2k::wire::write_varint64(&mut buf, 0x8_0000_0000).unwrap();
+    rm2k::wire::write_varint64(&mut buf, GAP_BASE).unwrap();
     buf.push(0x01);
     buf.push(b'b');
     let mut slots = [Diagnostic::EMPTY; 2];
@@ -301,32 +316,18 @@ fn list_wrappers_deref_to_their_vectors_and_count_elements() {
     assert_eq!(events.element_count(), 0);
 }
 
-#[test]
-fn a_string_list_gap_past_the_address_space_is_rejected() {
-    // A gap of 2^33 empty entries. On a 32-bit target it cannot even be a `usize`; on a 64-bit host
-    // it is caught by the budget instead. Either way it must be rejected, not allocated.
-    let mut buf = Vec::new();
-    rm2k::wire::write_varint64(&mut buf, (1u64 << 35) - (1u64 << 33)).unwrap();
-    let mut slots = [Diagnostic::EMPTY; 2];
-    let mut sink = SliceSink::new(&mut slots);
-    let list = {
-        let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-        <StrList as LcfField>::read(&buf, &mut ctx, "T", 1)
-    };
-    assert!(list.is_empty());
-    assert_eq!(sink.as_slice()[0].kind, DiagKind::EntryBudgetExhausted);
-}
-
 // Builds 20,000 runs of 40,000 empty entries; too slow under Miri, and the budget is plain safe code.
 #[cfg_attr(miri, ignore)]
 #[test]
 fn a_string_list_stops_at_the_entry_budget_instead_of_growing_without_bound() {
     // Each marker is a run of 40,000 empty entries, followed by a one-byte entry so the run is not trailing
-    // (a trailing run of empties is dropped on load). Unbounded, 20,000 pairs would be 800 million entries.
-    // Each pair costs 40,001 entries, so the budget admits 26 pairs (1,040,026); a 27th run would pass 1,048,576.
+    // (a trailing run of empties is dropped on load).
+    const GAP: u64 = 40_000;
+    const RUN_LEN: usize = GAP as usize + 1;
+    let kept_pairs = (ENTRY_BUDGET as usize) / RUN_LEN;
     let mut buf = Vec::new();
-    for _ in 0..20_000 {
-        rm2k::wire::write_varint64(&mut buf, 0x8_0000_0000 - 40_000).unwrap();
+    for _ in 0..kept_pairs + 100 {
+        rm2k::wire::write_varint64(&mut buf, GAP_BASE - GAP).unwrap();
         buf.extend_from_slice(&[0x01, 0x61]);
     }
     let mut slots = [Diagnostic::EMPTY; 2];
@@ -335,36 +336,36 @@ fn a_string_list_stops_at_the_entry_budget_instead_of_growing_without_bound() {
         let mut ctx = Ctx::new(Engine::R2K, &mut sink);
         <StrList as LcfField>::read(&buf, &mut ctx, "T", 1)
     };
-    assert_eq!(list.len(), 26 * 40_001);
+    assert_eq!(list.len(), kept_pairs * RUN_LEN);
     assert_eq!(sink.as_slice()[0].kind, DiagKind::EntryBudgetExhausted);
 }
 
-// Builds 2^20 + 1 one-byte entries; too slow under Miri, and the budget is plain safe code.
+// Builds `ENTRY_BUDGET + 1` one-byte entries; too slow under Miri, and the budget is plain safe code.
 #[cfg_attr(miri, ignore)]
 #[test]
 fn a_string_list_of_single_entries_stops_at_the_entry_budget() {
     // One entry more than the budget allows. The list keeps the budget's worth and reports the rest.
-    let buf: Vec<u8> = (0..=(1u32 << 20)).flat_map(|_| [0x01, 0x61]).collect();
+    let buf: Vec<u8> = (0..=ENTRY_BUDGET).flat_map(|_| [0x01, 0x61]).collect();
     let mut slots = [Diagnostic::EMPTY; 2];
     let mut sink = SliceSink::new(&mut slots);
     let list = {
         let mut ctx = Ctx::new(Engine::R2K, &mut sink);
         <StrList as LcfField>::read(&buf, &mut ctx, "T", 1)
     };
-    assert_eq!(list.len(), 1 << 20);
+    assert_eq!(list.len(), ENTRY_BUDGET as usize);
     assert_eq!(sink.as_slice()[0].kind, DiagKind::EntryBudgetExhausted);
 }
 
-// Two runs of 600,000 entries; too slow under Miri, and the budget is plain safe code.
+// Two runs exceeding `ENTRY_BUDGET`; too slow under Miri, and the budget is plain safe code.
 #[cfg_attr(miri, ignore)]
 #[test]
-fn the_entry_budget_is_shared_by_repeated_and_nested_string_lists() {
-    // The first run fits. The second is read through a reborrow, as a nested struct's would be, and must still
-    // draw on the same budget: 1,200,000 entries would pass 1,048,576. Each run ends in a one-byte entry so it
-    // is not trailing (a trailing run of empties is dropped on load).
+fn the_entry_budget_is_shared_by_repeated_string_lists() {
+    // The first run fits. The second is read through the same context and must draw on the same budget.
+    // Each run ends in a one-byte entry so it is not trailing (a trailing run of empties is dropped on load).
+    let gap = ENTRY_BUDGET / 2 + 1;
     let run = || {
         let mut buf = Vec::new();
-        rm2k::wire::write_varint64(&mut buf, 0x8_0000_0000 - 600_000).unwrap();
+        rm2k::wire::write_varint64(&mut buf, GAP_BASE - gap).unwrap();
         buf.extend_from_slice(&[0x01, 0x61]);
         buf
     };
@@ -375,11 +376,26 @@ fn the_entry_budget_is_shared_by_repeated_and_nested_string_lists() {
     let (first, second) = {
         let mut ctx = Ctx::new(Engine::R2K, &mut sink);
         let first = <StrList as LcfField>::read(&first_run, &mut ctx, "T", 1);
-        let mut nested = ctx.reborrow();
-        let second = <StrList as LcfField>::read(&second_run, &mut nested, "T", 1);
+        let second = <StrList as LcfField>::read(&second_run, &mut ctx, "T", 1);
         (first.len(), second.len())
     };
-    assert_eq!(first, 600_001);
+    assert_eq!(first, (gap + 1) as usize);
     assert_eq!(second, 0);
     assert_eq!(sink.as_slice()[0].kind, DiagKind::EntryBudgetExhausted);
+}
+
+#[test]
+fn an_overlong_marker_in_a_string_list_reports_bad_varint() {
+    // Eleven continuation/terminal bytes overflow the 10-byte 64-bit varint cap -> decodes as 0
+    // (one empty string, trimmed at the end) and reports `BadVarint`.
+    let buf = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+    let mut slots = [Diagnostic::EMPTY; 2];
+    let mut sink = SliceSink::new(&mut slots);
+    let list = {
+        let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+        <StrList as LcfField>::read(&buf, &mut ctx, "T", 1)
+    };
+    assert!(list.is_empty());
+    assert_eq!(sink.as_slice().len(), 1);
+    assert_eq!(sink.as_slice()[0].kind, DiagKind::BadVarint);
 }

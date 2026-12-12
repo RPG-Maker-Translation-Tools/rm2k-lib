@@ -1,8 +1,4 @@
-use rm2k::{
-    Engine, SaveOpt,
-    diag::{DiagKind, Diagnostic},
-    file,
-};
+use rm2k::{Engine, SaveOpt, diag::Diagnostic, file};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -100,8 +96,11 @@ fn check(path: &Path, tally: &mut Tally) -> Outcome {
         let Some(out) = round_trip(path, &bytes, engine, &mut diag) else {
             return Outcome::Failed("parse failed".into());
         };
-        for d in &diag {
-            *tally.diagnostics.entry(kind_label(d.kind)).or_default() += 1;
+        // Both attempts load the same bytes, so only the first one's problems are counted.
+        if best.is_none() {
+            for d in &diag {
+                *tally.diagnostics.entry(d.kind.as_str()).or_default() += 1;
+            }
         }
         if out == bytes {
             return Outcome::Exact(engine);
@@ -120,12 +119,12 @@ fn check(path: &Path, tally: &mut Tally) -> Outcome {
     }
 }
 
-fn kind_label(kind: DiagKind) -> &'static str {
-    kind.as_str()
-}
-
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    // Skipping it would report success over files that were never checked.
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|err| {
+        eprintln!("cannot read {}: {err}", dir.display());
+        std::process::exit(1);
+    });
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {

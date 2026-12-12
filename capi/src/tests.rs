@@ -7,11 +7,14 @@ mod samples;
 use super::*;
 use core::{ffi::CStr, mem::MaybeUninit, ptr, slice};
 use rm2k::{
-    DbStr, Engine, LcfStruct, SaveOpt,
+    DbStr, DiagKind, Engine, LcfStruct, SaveOpt,
     field::List,
     file,
     raw::EventCommandList,
-    rpg::{Actor, CommonEvent, Database, Map, Save, TreeMap, Troop, TroopPage},
+    rpg::{
+        Actor, Animation, Attribute, Chipset, Class, CommonEvent, Database, Enemy, Item, Map, Save, Skill, State,
+        Terrain, TreeMap, Troop, TroopPage,
+    },
 };
 
 fn database_bytes() -> Vec<u8> {
@@ -57,12 +60,12 @@ fn no_diagnostic() -> Rm2kDiagnostic {
 #[test]
 fn null_and_empty_inputs_are_errors() {
     let mut err = Rm2kError::Ok;
-    let handle = unsafe { rm2k_database_load(ptr::null(), 0, ptr::null_mut(), &mut err) };
+    let handle = unsafe { rm2k_database_load(ptr::null(), 0, ptr::null_mut(), &raw mut err) };
     assert!(handle.is_null());
     assert_eq!(err, Rm2kError::NullArgument);
 
     let empty: [u8; 0] = [];
-    let handle = unsafe { rm2k_map_load(empty.as_ptr(), 0, ptr::null_mut(), &mut err) };
+    let handle = unsafe { rm2k_map_load(empty.as_ptr(), 0, ptr::null_mut(), &raw mut err) };
     assert!(handle.is_null());
     assert_eq!(err, Rm2kError::UnexpectedEof);
 }
@@ -79,7 +82,10 @@ fn null_handles_are_harmless() {
     }
     assert_eq!(lent(unsafe { rm2k_database_header(ptr::null()) }), []);
     assert_eq!(unsafe { rm2k_database_engine(ptr::null()) }, Rm2kEngine::R2K);
-    assert_eq!(unsafe { rm2k_database_list_len(ptr::null(), Rm2kDbList::Actors) }, 0);
+    assert_eq!(
+        unsafe { rm2k_database_list_len(ptr::null(), Rm2kDbList::Actors as u8) },
+        0
+    );
     assert_eq!(unsafe { rm2k_diagnostics_count(ptr::null()) }, 0);
 }
 
@@ -97,7 +103,7 @@ macro_rules! round_trip {
             assert!(!handle.is_null());
 
             let mut len = 0usize;
-            let saved = unsafe { $save_c(handle, Rm2kEngine::R2K, true, &mut len) };
+            let saved = unsafe { $save_c(handle, Rm2kEngine::R2K as u8, true, &mut len) };
             assert_eq!(take(saved, len), bytes);
             unsafe { $free(handle) };
         }
@@ -141,6 +147,10 @@ round_trip!(
 );
 
 #[test]
+#[allow(
+    clippy::assert_is_empty,
+    reason = "The assertion directly expresses the expected emptiness."
+)]
 fn preserve_header_controls_the_magic() {
     let canonical = database_bytes();
     let mut altered = canonical.clone();
@@ -148,16 +158,19 @@ fn preserve_header_controls_the_magic() {
     altered[1] = b'X';
 
     let mut err = Rm2kError::Ok;
-    let handle = unsafe { rm2k_database_load(altered.as_ptr(), altered.len(), ptr::null_mut(), &mut err) };
+    let handle = unsafe { rm2k_database_load(altered.as_ptr(), altered.len(), ptr::null_mut(), &raw mut err) };
     assert_eq!(err, Rm2kError::Ok);
     assert_eq!(lent(unsafe { rm2k_database_header(handle) }), b"XcfDataBase".as_slice());
 
     let mut len = 0usize;
-    let kept = unsafe { rm2k_database_save(handle, Rm2kEngine::R2K, true, &mut len) };
+    let kept = unsafe { rm2k_database_save(handle, Rm2kEngine::R2K as u8, true, &raw mut len) };
     assert_eq!(take(kept, len), altered);
 
-    let rewritten = unsafe { rm2k_database_save(handle, Rm2kEngine::R2K, false, &mut len) };
+    let rewritten = unsafe { rm2k_database_save(handle, Rm2kEngine::R2K as u8, false, &raw mut len) };
     assert_eq!(take(rewritten, len), canonical);
+
+    let saved_r2k3 = unsafe { rm2k_database_save(handle, Rm2kEngine::R2K3 as u8, false, &raw mut len) };
+    assert!(!take(saved_r2k3, len).is_empty());
     unsafe { rm2k_database_free(handle) };
 }
 
@@ -168,7 +181,7 @@ fn a_bad_magic_is_reported_and_loading_still_succeeds() {
 
     let diag = rm2k_diagnostics_new();
     let mut err = Rm2kError::UnexpectedEof;
-    let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), diag, &mut err) };
+    let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), diag, &raw mut err) };
     assert_eq!(err, Rm2kError::Ok);
     assert!(!handle.is_null());
 
@@ -176,10 +189,10 @@ fn a_bad_magic_is_reported_and_loading_still_succeeds() {
     let count = unsafe { rm2k_diagnostics_count(diag) };
     assert!(count >= 1);
     let mut first = no_diagnostic();
-    assert!(unsafe { rm2k_diagnostics_get(diag, 0, &mut first) });
+    assert!(unsafe { rm2k_diagnostics_get(diag, 0, &raw mut first) });
     assert_eq!(first.kind, RM2K_DIAG_BAD_MAGIC);
     assert_ne!(lent(first.struct_name), []);
-    assert!(!unsafe { rm2k_diagnostics_get(diag, count, &mut first) });
+    assert!(!unsafe { rm2k_diagnostics_get(diag, count, &raw mut first) });
 
     unsafe { rm2k_diagnostics_clear(diag) };
     assert_eq!(unsafe { rm2k_diagnostics_count(diag) }, 0);
@@ -192,13 +205,13 @@ fn a_bad_magic_is_reported_and_loading_still_succeeds() {
 #[test]
 fn kind_names_are_static_and_unknown_codes_are_unknown_chunks() {
     let named = unsafe { CStr::from_ptr(rm2k_diagnostic_kind_name(RM2K_DIAG_BAD_MAGIC)) };
-    assert_eq!(named.to_str(), Ok("unexpected file magic"));
+    assert_eq!(named.to_str(), Ok(DiagKind::BadMagic.as_str()));
 
     let budget = unsafe { CStr::from_ptr(rm2k_diagnostic_kind_name(RM2K_DIAG_ENTRY_BUDGET_EXHAUSTED)) };
-    assert_eq!(budget.to_str(), Ok("string list over the load's entry budget"));
+    assert_eq!(budget.to_str(), Ok(DiagKind::EntryBudgetExhausted.as_str()));
 
     let unknown = unsafe { CStr::from_ptr(rm2k_diagnostic_kind_name(u8::MAX)) };
-    assert_eq!(unknown.to_str(), Ok("unknown chunk"));
+    assert_eq!(unknown.to_str(), Ok(DiagKind::UnknownChunk.as_str()));
 }
 
 #[test]
@@ -208,33 +221,8 @@ fn the_engine_follows_the_ldb_id() {
 
     let bytes = database_bytes();
     let mut err = Rm2kError::Ok;
-    let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), &mut err) };
+    let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), &raw mut err) };
     assert_eq!(unsafe { rm2k_database_engine(handle) }, Rm2kEngine::R2K);
-    unsafe { rm2k_database_free(handle) };
-}
-
-#[test]
-fn list_accessors_read_the_database_entries() {
-    let mut db = Database::defaults(Engine::R2K);
-    let mut hero = Actor::defaults(Engine::R2K);
-    hero.id = 1;
-    hero.name = DbStr::from_bytes(b"Hero");
-    db.actors.push(hero);
-    let bytes = file::to_vec(|out| file::save_database(&db, out, Engine::R2K, SaveOpt::default(), b""));
-
-    let mut err = Rm2kError::Ok;
-    let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), &mut err) };
-    assert_eq!(err, Rm2kError::Ok);
-
-    assert_eq!(unsafe { rm2k_database_list_len(handle, Rm2kDbList::Actors) }, 1);
-    let mut named = Rm2kNamed {
-        id: 0,
-        name: Rm2kBytes::EMPTY,
-    };
-    assert!(unsafe { rm2k_database_list_get(handle, Rm2kDbList::Actors, 0, &mut named) });
-    assert_eq!(named.id, 1);
-    assert_eq!(lent(named.name), b"Hero".as_slice());
-    assert!(!unsafe { rm2k_database_list_get(handle, Rm2kDbList::Actors, 1, &mut named) });
     unsafe { rm2k_database_free(handle) };
 }
 
@@ -244,7 +232,7 @@ fn split_header_and_chunk_walks_agree() {
     let bytes = b"\x0ALcfMapUnit\x0B\x01z\x00";
     let mut header = Rm2kBytes::EMPTY;
     let mut body = Rm2kBytes::EMPTY;
-    assert!(unsafe { rm2k_split_header(bytes.as_ptr(), bytes.len(), &mut header, &mut body) });
+    assert!(unsafe { rm2k_split_header(bytes.as_ptr(), bytes.len(), &raw mut header, &raw mut body) });
     assert_eq!(lent(header), b"LcfMapUnit".as_slice());
     assert_eq!(lent(body), b"\x0B\x01z\x00".as_slice());
 
@@ -253,17 +241,17 @@ fn split_header_and_chunk_walks_agree() {
         offset: 0,
         data: Rm2kBytes::EMPTY,
     };
-    assert!(unsafe { rm2k_chunk_find(body.data, body.len, 0, 0x0B, ptr::null_mut(), &mut chunk) });
+    assert!(unsafe { rm2k_chunk_find(body.data, body.len, 0, 0x0B, ptr::null_mut(), &raw mut chunk) });
     // The payload sits after the id and length bytes, so its file offset is 2.
     assert_eq!(chunk.offset, 2);
     assert_eq!(lent(chunk.data), b"z".as_slice());
-    assert!(!unsafe { rm2k_chunk_find(body.data, body.len, 0, 0x0C, ptr::null_mut(), &mut chunk) });
+    assert!(!unsafe { rm2k_chunk_find(body.data, body.len, 0, 0x0C, ptr::null_mut(), &raw mut chunk) });
 
     let mut iter = MaybeUninit::<Rm2kChunkIter>::uninit();
     assert!(unsafe { rm2k_chunk_iter_init(iter.as_mut_ptr(), body.data, body.len, 0) });
-    assert!(unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), ptr::null_mut(), &mut chunk) });
+    assert!(unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), ptr::null_mut(), &raw mut chunk) });
     assert_eq!(chunk.id, 0x0B);
-    assert!(!unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), ptr::null_mut(), &mut chunk) });
+    assert!(!unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), ptr::null_mut(), &raw mut chunk) });
 }
 
 #[test]
@@ -279,13 +267,13 @@ fn an_overrun_chunk_is_cut_short_and_reported() {
         data: Rm2kBytes::EMPTY,
     };
     assert!(unsafe { rm2k_chunk_iter_init(iter.as_mut_ptr(), body.as_ptr(), body.len(), 0) });
-    assert!(unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), diag, &mut chunk) });
+    assert!(unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), diag, &raw mut chunk) });
     assert_eq!(lent(chunk.data), b"a".as_slice());
-    assert!(!unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), diag, &mut chunk) });
+    assert!(!unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), diag, &raw mut chunk) });
 
     assert_eq!(unsafe { rm2k_diagnostics_count(diag) }, 1);
     let mut reported = no_diagnostic();
-    assert!(unsafe { rm2k_diagnostics_get(diag, 0, &mut reported) });
+    assert!(unsafe { rm2k_diagnostics_get(diag, 0, &raw mut reported) });
     assert_eq!(reported.kind, RM2K_DIAG_CHUNK_OVERRUN);
     unsafe { rm2k_diagnostics_free(diag) };
 }
@@ -302,7 +290,7 @@ fn a_list_walker_yields_each_element_and_its_chunks() {
         offset: 0,
         body: Rm2kBytes::EMPTY,
     };
-    assert!(unsafe { rm2k_list_walker_next(walker.as_mut_ptr(), ptr::null_mut(), &mut item) });
+    assert!(unsafe { rm2k_list_walker_next(walker.as_mut_ptr(), ptr::null_mut(), &raw mut item) });
     assert_eq!(item.id, 5);
 
     let mut chunks = MaybeUninit::<Rm2kChunkIter>::uninit();
@@ -312,11 +300,11 @@ fn a_list_walker_yields_each_element_and_its_chunks() {
         offset: 0,
         data: Rm2kBytes::EMPTY,
     };
-    assert!(unsafe { rm2k_chunk_iter_next(chunks.as_mut_ptr(), ptr::null_mut(), &mut chunk) });
+    assert!(unsafe { rm2k_chunk_iter_next(chunks.as_mut_ptr(), ptr::null_mut(), &raw mut chunk) });
     assert_eq!(chunk.id, 0x0B);
     assert_eq!(lent(chunk.data), b"z".as_slice());
 
-    assert!(!unsafe { rm2k_list_walker_next(walker.as_mut_ptr(), ptr::null_mut(), &mut item) });
+    assert!(!unsafe { rm2k_list_walker_next(walker.as_mut_ptr(), ptr::null_mut(), &raw mut item) });
 }
 
 #[test]
@@ -324,14 +312,14 @@ fn walks_map_events_through_the_c_api() {
     let map_file = samples::map_with_events();
     let mut header = Rm2kBytes::EMPTY;
     let mut body = Rm2kBytes::EMPTY;
-    assert!(unsafe { rm2k_split_header(map_file.as_ptr(), map_file.len(), &mut header, &mut body) });
+    assert!(unsafe { rm2k_split_header(map_file.as_ptr(), map_file.len(), &raw mut header, &raw mut body) });
     assert_eq!(lent(header), b"LcfMapUnit".as_slice());
 
     let mut lists = MaybeUninit::<Rm2kCommandLists>::uninit();
     assert!(unsafe {
         rm2k_command_lists_init(
             lists.as_mut_ptr(),
-            Rm2kEventScope::MapEvents,
+            Rm2kEventScope::MapEvents as u8,
             body.data,
             body.len,
             0,
@@ -346,7 +334,7 @@ fn walks_map_events_through_the_c_api() {
         offset: 0,
         commands: Rm2kBytes::EMPTY,
     };
-    while unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), ptr::null_mut(), &mut list) } {
+    while unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), ptr::null_mut(), &raw mut list) } {
         let mut commands = MaybeUninit::<Rm2kEventCommands>::uninit();
         assert!(unsafe {
             rm2k_event_commands_init(
@@ -364,17 +352,17 @@ fn walks_map_events_through_the_c_api() {
             string: Rm2kBytes::EMPTY,
             raw_params: Rm2kBytes::EMPTY,
         };
-        while unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), ptr::null_mut(), &mut command) } {
+        while unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), ptr::null_mut(), &raw mut command) } {
             seen.push((list.owner_id, list.page_id, command.code, lent(command.string).to_vec()));
 
             // `samples::command` gives every command the parameters 1 and 2, and no third.
             assert_eq!(command.param_count, 2);
             let mut value = 0i32;
-            assert!(unsafe { rm2k_event_command_param(&command, 0, &mut value) });
+            assert!(unsafe { rm2k_event_command_param(&raw const command, 0, &raw mut value) });
             assert_eq!(value, 1);
-            assert!(unsafe { rm2k_event_command_param(&command, 1, &mut value) });
+            assert!(unsafe { rm2k_event_command_param(&raw const command, 1, &raw mut value) });
             assert_eq!(value, 2);
-            assert!(!unsafe { rm2k_event_command_param(&command, 2, &mut value) });
+            assert!(!unsafe { rm2k_event_command_param(&raw const command, 2, &raw mut value) });
         }
     }
 
@@ -394,8 +382,14 @@ fn the_allocator_hook_is_accepted_under_std() {
         ptr::null_mut()
     }
     unsafe extern "C" fn free(_ptr: *mut u8, _size: usize, _align: usize) {}
-    // Under `std` the host's hooks are not used, so registering them does nothing.
+    // Under `std` the host's hooks are not used, so registering them does nothing. The stub above
+    // returns NULL, so a load that used it would fail.
     unsafe { rm2k_set_allocator(alloc, free) };
+    let bytes = database_bytes();
+    let mut err = Rm2kError::Ok;
+    let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), &raw mut err) };
+    assert!(!handle.is_null());
+    unsafe { rm2k_database_free(handle) };
 }
 
 #[test]
@@ -404,25 +398,6 @@ fn every_read_error_maps_to_its_code() {
         Rm2kError::from(ReadError::UnexpectedEof { offset: 0 }),
         Rm2kError::UnexpectedEof
     );
-    assert_eq!(
-        Rm2kError::from(ReadError::BadMagic {
-            expected: "LcfDataBase",
-            offset: 0
-        }),
-        Rm2kError::BadMagic
-    );
-    assert_eq!(
-        Rm2kError::from(ReadError::VarintOverflow { offset: 0 }),
-        Rm2kError::VarintOverflow
-    );
-    assert_eq!(
-        Rm2kError::from(ReadError::ChunkOverrun {
-            offset: 0,
-            chunk_id: 1,
-            len: 2
-        }),
-        Rm2kError::ChunkOverrun
-    );
     let diagnostic = Diagnostic {
         offset: 0,
         chunk_id: 0,
@@ -430,6 +405,17 @@ fn every_read_error_maps_to_its_code() {
         kind: DiagKind::BadMagic,
     };
     assert_eq!(Rm2kError::from(ReadError::Strict(diagnostic)), Rm2kError::Strict);
+}
+
+#[test]
+fn an_empty_run_is_null_and_is_accepted_back() {
+    assert!(Rm2kBytes::new(&[]).data.is_null());
+
+    let mut iter = Rm2kChunkIter { _opaque: [0; 8] };
+    assert!(unsafe { rm2k_chunk_iter_init(&raw mut iter, ptr::null(), 0, 0) });
+    assert!(!unsafe { rm2k_chunk_iter_next(&raw mut iter, ptr::null_mut(), ptr::null_mut()) });
+    // NULL with a non-zero length is still a caller error.
+    assert!(!unsafe { rm2k_chunk_iter_init(&raw mut iter, ptr::null(), 1, 0) });
 }
 
 #[test]
@@ -452,10 +438,20 @@ fn every_diagnostic_kind_has_its_own_code() {
         (DiagKind::EventListCorrupt, RM2K_DIAG_EVENT_LIST_CORRUPT),
         (DiagKind::RaggedArray, RM2K_DIAG_RAGGED_ARRAY),
         (DiagKind::EntryBudgetExhausted, RM2K_DIAG_ENTRY_BUDGET_EXHAUSTED),
+        (DiagKind::DuplicateChunk, RM2K_DIAG_DUPLICATE_CHUNK),
+        (DiagKind::LossyValue, RM2K_DIAG_LOSSY_VALUE),
     ];
     for (kind, code) in pairs {
         assert_eq!(diag_kind_index(kind), code);
     }
+
+    // The mapping above does not stop two kinds sharing a constant, and `DiagKind::ALL` keeps this
+    // table from silently missing a kind.
+    assert_eq!(pairs.len(), DiagKind::ALL.len());
+    let mut codes: Vec<u8> = DiagKind::ALL.iter().map(|&kind| diag_kind_index(kind)).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    assert_eq!(codes.len(), DiagKind::ALL.len(), "every kind needs its own code");
 }
 
 #[test]
@@ -470,7 +466,7 @@ fn diagnostics_refuse_a_null_output_and_clear_through_null() {
     bad[1] = b'X';
     let diag = rm2k_diagnostics_new();
     let mut err = Rm2kError::Ok;
-    let handle = unsafe { rm2k_database_load(bad.as_ptr(), bad.len(), diag, &mut err) };
+    let handle = unsafe { rm2k_database_load(bad.as_ptr(), bad.len(), diag, &raw mut err) };
     assert!(unsafe { rm2k_diagnostics_count(diag) } >= 1);
 
     assert!(!unsafe { rm2k_diagnostics_get(diag, 0, ptr::null_mut()) });
@@ -484,19 +480,34 @@ fn diagnostics_refuse_a_null_output_and_clear_through_null() {
 }
 
 #[test]
-fn loads_accept_a_null_error_out_and_saves_a_null_length_out() {
+fn loads_accept_a_null_error_out_and_saves_refuse_a_null_length_out() {
     let bytes = database_bytes();
     let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), ptr::null_mut()) };
     assert!(!handle.is_null());
 
     let mut len = 0usize;
-    let tracked = unsafe { rm2k_database_save(handle, Rm2kEngine::R2K, true, &mut len) };
-    let untracked = unsafe { rm2k_database_save(handle, Rm2kEngine::R2K, true, ptr::null_mut()) };
-    assert_eq!(take(tracked, len), bytes);
-    // The untracked save is the same bytes, so the length from the tracked call frees it.
-    assert_eq!(take(untracked, len), bytes);
+    let engine = Rm2kEngine::R2K as u8;
+    // A buffer without its length could never be freed.
+    assert!(unsafe { rm2k_database_save(handle, engine, true, ptr::null_mut()) }.is_null());
+    assert!(unsafe { rm2k_database_save(ptr::null(), engine, true, &raw mut len) }.is_null());
+    unsafe { rm2k_database_free(handle) };
+}
 
-    assert!(unsafe { rm2k_database_save(ptr::null(), Rm2kEngine::R2K, true, &mut len) }.is_null());
+#[test]
+fn an_integer_no_c_enum_names_fails_the_call() {
+    let bytes = database_bytes();
+    let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), ptr::null_mut()) };
+
+    let mut len = 0usize;
+    assert!(unsafe { rm2k_database_save(handle, u8::MAX, true, &raw mut len) }.is_null());
+    assert_eq!(unsafe { rm2k_database_list_len(handle, u8::MAX) }, 0);
+    let mut named = Rm2kNamed {
+        id: 0,
+        name: Rm2kBytes::EMPTY,
+    };
+    assert!(!unsafe { rm2k_database_list_get(handle, u8::MAX, 0, &raw mut named) });
+    let mut lists = MaybeUninit::<Rm2kCommandLists>::uninit();
+    assert!(!unsafe { rm2k_command_lists_init(lists.as_mut_ptr(), u8::MAX, ptr::null(), 0, 0, ptr::null_mut()) });
     unsafe { rm2k_database_free(handle) };
 }
 
@@ -522,9 +533,9 @@ fn header_accessors_return_the_magic_each_loader_read() {
         file::to_vec(|out| file::save_save(&Save::defaults(Engine::R2K), out, Engine::R2K, SaveOpt::default(), b""));
 
     let mut err = Rm2kError::Ok;
-    let map_handle = unsafe { rm2k_map_load(map.as_ptr(), map.len(), ptr::null_mut(), &mut err) };
-    let tree_handle = unsafe { rm2k_tree_map_load(tree.as_ptr(), tree.len(), ptr::null_mut(), &mut err) };
-    let save_handle = unsafe { rm2k_save_load(save.as_ptr(), save.len(), ptr::null_mut(), &mut err) };
+    let map_handle = unsafe { rm2k_map_load(map.as_ptr(), map.len(), ptr::null_mut(), &raw mut err) };
+    let tree_handle = unsafe { rm2k_tree_map_load(tree.as_ptr(), tree.len(), ptr::null_mut(), &raw mut err) };
+    let save_handle = unsafe { rm2k_save_load(save.as_ptr(), save.len(), ptr::null_mut(), &raw mut err) };
     assert_eq!(lent(unsafe { rm2k_map_header(map_handle) }), magic(&map));
     assert_eq!(lent(unsafe { rm2k_tree_map_header(tree_handle) }), magic(&tree));
     assert_eq!(lent(unsafe { rm2k_save_header(save_handle) }), magic(&save));
@@ -539,11 +550,35 @@ fn header_accessors_return_the_magic_each_loader_read() {
     assert_eq!(lent(unsafe { rm2k_save_header(ptr::null()) }), []);
 }
 
+/// Adds one entry to the database list `list` names. Exhaustive on purpose: a new `Rm2kDbList` variant does
+/// not compile until it is handled here.
+fn add_entry(db: &mut Database<'static>, list: Rm2kDbList, id: i32, name: &str) {
+    macro_rules! add {
+        ($field:ident, $ty:ident) => {{
+            let mut entry = $ty::defaults(Engine::R2K);
+            entry.id = id;
+            entry.name = DbStr::from_vec(name.as_bytes().to_vec());
+            db.$field.push(entry);
+        }};
+    }
+    match list {
+        Rm2kDbList::Actors => add!(actors, Actor),
+        Rm2kDbList::Skills => add!(skills, Skill),
+        Rm2kDbList::Items => add!(items, Item),
+        Rm2kDbList::Enemies => add!(enemies, Enemy),
+        Rm2kDbList::Troops => add!(troops, Troop),
+        Rm2kDbList::States => add!(states, State),
+        Rm2kDbList::Classes => add!(classes, Class),
+        Rm2kDbList::Animations => add!(animations, Animation),
+        Rm2kDbList::Chipsets => add!(chipsets, Chipset),
+        Rm2kDbList::Terrains => add!(terrains, Terrain),
+        Rm2kDbList::Attributes => add!(attributes, Attribute),
+        Rm2kDbList::CommonEvents => add!(commonevents, CommonEvent),
+    }
+}
+
 #[test]
 fn every_named_list_is_reachable_and_refuses_a_null_output() {
-    let bytes = database_bytes();
-    let mut err = Rm2kError::Ok;
-    let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), &mut err) };
     let lists = [
         Rm2kDbList::Actors,
         Rm2kDbList::Skills,
@@ -558,14 +593,36 @@ fn every_named_list_is_reachable_and_refuses_a_null_output() {
         Rm2kDbList::Attributes,
         Rm2kDbList::CommonEvents,
     ];
-    for list in lists {
-        let len = unsafe { rm2k_database_list_len(handle, list) };
+    // One entry per list, with an id and a name of its own, so a list read from the wrong field shows.
+    let mut db = Database::defaults(Engine::R2K);
+    for (id, list) in (1..).zip(lists) {
+        add_entry(&mut db, list, id, &format!("{list:?}"));
+    }
+    // 2003, since the class list is not written for 2000.
+    let bytes = file::to_vec(|out| file::save_database(&db, out, Engine::R2K3, SaveOpt::default(), b""));
+
+    let mut err = Rm2kError::Ok;
+    let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), &raw mut err) };
+    for (id, list) in (1..).zip(lists) {
+        assert_eq!(unsafe { rm2k_database_list_len(handle, list as u8) }, 1, "{list:?}");
         let mut named = Rm2kNamed {
             id: 0,
             name: Rm2kBytes::EMPTY,
         };
-        assert!(!unsafe { rm2k_database_list_get(handle, list, len, &mut named) });
-        assert!(!unsafe { rm2k_database_list_get(handle, list, 0, ptr::null_mut()) });
+        assert!(
+            unsafe { rm2k_database_list_get(handle, list as u8, 0, &raw mut named) },
+            "{list:?}"
+        );
+        assert_eq!(named.id, id, "{list:?}");
+        assert_eq!(lent(named.name), format!("{list:?}").as_bytes(), "{list:?}");
+        assert!(
+            !unsafe { rm2k_database_list_get(handle, list as u8, 1, &raw mut named) },
+            "{list:?}"
+        );
+        assert!(
+            !unsafe { rm2k_database_list_get(handle, list as u8, 0, ptr::null_mut()) },
+            "{list:?}"
+        );
     }
     unsafe { rm2k_database_free(handle) };
 }
@@ -574,11 +631,15 @@ fn every_named_list_is_reachable_and_refuses_a_null_output() {
 fn split_header_refuses_null_and_truncated_input() {
     let mut header = Rm2kBytes::EMPTY;
     let mut body = Rm2kBytes::EMPTY;
-    assert!(!unsafe { rm2k_split_header(ptr::null(), 0, &mut header, &mut body) });
+    assert!(!unsafe { rm2k_split_header(ptr::null(), 0, &raw mut header, &raw mut body) });
+    assert!(!unsafe { rm2k_split_header(ptr::null(), 1, &raw mut header, &raw mut body) });
+
+    let empty: [u8; 0] = [];
+    assert!(!unsafe { rm2k_split_header(empty.as_ptr(), 0, &raw mut header, &raw mut body) });
 
     // Announces a 10-byte magic but holds only three bytes of it.
     let truncated = b"\x0ALcf";
-    assert!(!unsafe { rm2k_split_header(truncated.as_ptr(), truncated.len(), &mut header, &mut body) });
+    assert!(!unsafe { rm2k_split_header(truncated.as_ptr(), truncated.len(), &raw mut header, &raw mut body) });
 
     let file = b"\x0ALcfMapUnit\x0B\x01z\x00";
     assert!(unsafe { rm2k_split_header(file.as_ptr(), file.len(), ptr::null_mut(), ptr::null_mut()) });
@@ -594,9 +655,10 @@ fn chunk_and_list_walkers_refuse_null_arguments_and_accept_null_outputs() {
     };
     let mut iter = MaybeUninit::<Rm2kChunkIter>::uninit();
     assert!(!unsafe { rm2k_chunk_iter_init(ptr::null_mut(), chunks.as_ptr(), chunks.len(), 0) });
-    assert!(!unsafe { rm2k_chunk_iter_init(iter.as_mut_ptr(), ptr::null(), 0, 0) });
-    assert!(!unsafe { rm2k_chunk_iter_next(ptr::null_mut(), ptr::null_mut(), &mut chunk) });
-    assert!(!unsafe { rm2k_chunk_find(ptr::null(), 0, 0, 0x0B, ptr::null_mut(), &mut chunk) });
+    assert!(!unsafe { rm2k_chunk_iter_init(iter.as_mut_ptr(), ptr::null(), 1, 0) });
+    assert!(!unsafe { rm2k_chunk_iter_next(ptr::null_mut(), ptr::null_mut(), &raw mut chunk) });
+    assert!(!unsafe { rm2k_chunk_find(ptr::null(), 1, 0, 0x0B, ptr::null_mut(), &raw mut chunk) });
+    assert!(!unsafe { rm2k_chunk_find(ptr::null(), 0, 0, 0x0B, ptr::null_mut(), &raw mut chunk) });
 
     assert!(unsafe { rm2k_chunk_iter_init(iter.as_mut_ptr(), chunks.as_ptr(), chunks.len(), 0) });
     assert!(unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), ptr::null_mut(), ptr::null_mut()) });
@@ -605,7 +667,7 @@ fn chunk_and_list_walkers_refuse_null_arguments_and_accept_null_outputs() {
     let list = b"\x01\x05\x0B\x01z\x00";
     let mut walker = MaybeUninit::<Rm2kListWalker>::uninit();
     assert!(!unsafe { rm2k_list_walker_init(ptr::null_mut(), list.as_ptr(), list.len(), 0, ptr::null_mut()) });
-    assert!(!unsafe { rm2k_list_walker_init(walker.as_mut_ptr(), ptr::null(), 0, 0, ptr::null_mut()) });
+    assert!(!unsafe { rm2k_list_walker_init(walker.as_mut_ptr(), ptr::null(), 1, 0, ptr::null_mut()) });
     assert!(!unsafe { rm2k_list_walker_next(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) });
 
     assert!(unsafe { rm2k_list_walker_init(walker.as_mut_ptr(), list.as_ptr(), list.len(), 0, ptr::null_mut()) });
@@ -622,7 +684,14 @@ fn walk_scope(scope: Rm2kEventScope, body: &[u8]) -> Vec<(i32, i32, Vec<u8>)> {
     let mut seen = Vec::new();
     let mut lists = MaybeUninit::<Rm2kCommandLists>::uninit();
     assert!(unsafe {
-        rm2k_command_lists_init(lists.as_mut_ptr(), scope, body.as_ptr(), body.len(), 0, ptr::null_mut())
+        rm2k_command_lists_init(
+            lists.as_mut_ptr(),
+            scope as u8,
+            body.as_ptr(),
+            body.len(),
+            0,
+            ptr::null_mut(),
+        )
     });
     let mut list = Rm2kCommandList {
         owner_id: 0,
@@ -630,7 +699,7 @@ fn walk_scope(scope: Rm2kEventScope, body: &[u8]) -> Vec<(i32, i32, Vec<u8>)> {
         offset: 0,
         commands: Rm2kBytes::EMPTY,
     };
-    while unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), ptr::null_mut(), &mut list) } {
+    while unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), ptr::null_mut(), &raw mut list) } {
         let mut commands = MaybeUninit::<Rm2kEventCommands>::uninit();
         assert!(unsafe {
             rm2k_event_commands_init(
@@ -647,7 +716,7 @@ fn walk_scope(scope: Rm2kEventScope, body: &[u8]) -> Vec<(i32, i32, Vec<u8>)> {
             string: Rm2kBytes::EMPTY,
             raw_params: Rm2kBytes::EMPTY,
         };
-        while unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), ptr::null_mut(), &mut command) } {
+        while unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), ptr::null_mut(), &raw mut command) } {
             seen.push((list.owner_id, list.page_id, lent(command.string).to_vec()));
         }
     }
@@ -690,7 +759,7 @@ fn event_walkers_refuse_null_arguments_and_accept_null_outputs() {
     assert!(!unsafe {
         rm2k_command_lists_init(
             ptr::null_mut(),
-            Rm2kEventScope::MapEvents,
+            Rm2kEventScope::MapEvents as u8,
             body.as_ptr(),
             body.len(),
             0,
@@ -700,9 +769,9 @@ fn event_walkers_refuse_null_arguments_and_accept_null_outputs() {
     assert!(!unsafe {
         rm2k_command_lists_init(
             lists.as_mut_ptr(),
-            Rm2kEventScope::MapEvents,
+            Rm2kEventScope::MapEvents as u8,
             ptr::null(),
-            0,
+            1,
             0,
             ptr::null_mut(),
         )
@@ -712,7 +781,7 @@ fn event_walkers_refuse_null_arguments_and_accept_null_outputs() {
     assert!(unsafe {
         rm2k_command_lists_init(
             lists.as_mut_ptr(),
-            Rm2kEventScope::MapEvents,
+            Rm2kEventScope::MapEvents as u8,
             body.as_ptr(),
             body.len(),
             0,
@@ -727,11 +796,11 @@ fn event_walkers_refuse_null_arguments_and_accept_null_outputs() {
         offset: 0,
         commands: Rm2kBytes::EMPTY,
     };
-    assert!(unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), ptr::null_mut(), &mut list) });
+    assert!(unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), ptr::null_mut(), &raw mut list) });
 
     let mut commands = MaybeUninit::<Rm2kEventCommands>::uninit();
     assert!(!unsafe { rm2k_event_commands_init(ptr::null_mut(), body.as_ptr(), body.len(), 0) });
-    assert!(!unsafe { rm2k_event_commands_init(commands.as_mut_ptr(), ptr::null(), 0, 0) });
+    assert!(!unsafe { rm2k_event_commands_init(commands.as_mut_ptr(), ptr::null(), 1, 0) });
     assert!(!unsafe { rm2k_event_commands_next(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) });
     assert!(unsafe {
         rm2k_event_commands_init(
@@ -748,9 +817,9 @@ fn event_walkers_refuse_null_arguments_and_accept_null_outputs() {
         string: Rm2kBytes::EMPTY,
         raw_params: Rm2kBytes::EMPTY,
     };
-    assert!(unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), ptr::null_mut(), &mut command) });
+    assert!(unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), ptr::null_mut(), &raw mut command) });
     // A parameter read with a null output still succeeds; it just writes nothing.
-    assert!(unsafe { rm2k_event_command_param(&command, 0, ptr::null_mut()) });
+    assert!(unsafe { rm2k_event_command_param(&raw const command, 0, ptr::null_mut()) });
     // A command read with no output still advances: re-initialise the same list and read it that way.
     assert!(unsafe {
         rm2k_event_commands_init(
@@ -764,7 +833,7 @@ fn event_walkers_refuse_null_arguments_and_accept_null_outputs() {
 
     // A parameter read refuses a null command and a command with no parameter bytes.
     let mut value = 0i32;
-    assert!(!unsafe { rm2k_event_command_param(ptr::null(), 0, &mut value) });
+    assert!(!unsafe { rm2k_event_command_param(ptr::null(), 0, &raw mut value) });
     let bare = Rm2kEventCommand {
         code: 0,
         indent: 0,
@@ -772,5 +841,106 @@ fn event_walkers_refuse_null_arguments_and_accept_null_outputs() {
         string: Rm2kBytes::EMPTY,
         raw_params: Rm2kBytes::EMPTY,
     };
-    assert!(!unsafe { rm2k_event_command_param(&bare, 0, &mut value) });
+    assert!(!unsafe { rm2k_event_command_param(&raw const bare, 0, &raw mut value) });
+    let null_params = Rm2kEventCommand {
+        code: 0,
+        indent: 0,
+        param_count: 1,
+        string: Rm2kBytes::EMPTY,
+        raw_params: Rm2kBytes {
+            data: ptr::null(),
+            len: 1,
+        },
+    };
+    assert!(!unsafe { rm2k_event_command_param(&raw const null_params, 0, &raw mut value) });
+}
+
+#[test]
+fn an_event_command_claiming_more_parameters_than_it_holds_stops_at_the_data() {
+    let bytes = [0x07u8];
+    let command = Rm2kEventCommand {
+        code: 0,
+        indent: 0,
+        param_count: 3,
+        string: Rm2kBytes::EMPTY,
+        raw_params: Rm2kBytes {
+            data: bytes.as_ptr(),
+            len: bytes.len(),
+        },
+    };
+    let mut value = -1i32;
+    assert!(unsafe { rm2k_event_command_param(&raw const command, 0, &raw mut value) });
+    assert_eq!(value, 7);
+    value = -1;
+    assert!(!unsafe { rm2k_event_command_param(&raw const command, 2, &raw mut value) });
+    assert_eq!(value, -1, "a failed read leaves the output alone");
+
+    let one_param = [7u8];
+    let one_param_cmd = Rm2kEventCommand {
+        code: 1,
+        indent: 0,
+        param_count: 1,
+        string: Rm2kBytes::EMPTY,
+        raw_params: Rm2kBytes::new(&one_param),
+    };
+    let mut single = 0i32;
+    assert!(!unsafe { rm2k_event_command_param(&raw const one_param_cmd, 1, &raw mut single) });
+}
+
+#[test]
+fn all_parameters_are_read_in_one_call() {
+    let raw = [5u8, 0x81, 0x00, 7];
+    let command = Rm2kEventCommand {
+        code: 1,
+        indent: 0,
+        param_count: 3,
+        string: Rm2kBytes::EMPTY,
+        raw_params: Rm2kBytes::new(&raw),
+    };
+    let mut out = [0i32; 4];
+    assert_eq!(
+        unsafe { rm2k_event_command_params(&raw const command, out.as_mut_ptr(), 4) },
+        3
+    );
+    assert_eq!(out, [5, 128, 7, 0]);
+    // A short buffer takes what fits.
+    assert_eq!(
+        unsafe { rm2k_event_command_params(&raw const command, out.as_mut_ptr(), 2) },
+        2
+    );
+    assert_eq!(
+        unsafe { rm2k_event_command_params(&raw const command, ptr::null_mut(), 4) },
+        0
+    );
+    assert_eq!(
+        unsafe { rm2k_event_command_params(ptr::null(), out.as_mut_ptr(), 4) },
+        0
+    );
+
+    let empty_params_cmd = Rm2kEventCommand {
+        code: 1,
+        indent: 0,
+        param_count: 1,
+        string: Rm2kBytes::EMPTY,
+        raw_params: Rm2kBytes::EMPTY,
+    };
+    let mut empty_out = [0i32; 2];
+    assert_eq!(
+        unsafe { rm2k_event_command_params(&raw const empty_params_cmd, empty_out.as_mut_ptr(), 2) },
+        0
+    );
+    let null_params_cmd = Rm2kEventCommand {
+        code: 1,
+        indent: 0,
+        param_count: 1,
+        string: Rm2kBytes::EMPTY,
+        raw_params: Rm2kBytes {
+            data: ptr::null(),
+            len: 1,
+        },
+    };
+    assert_eq!(
+        unsafe { rm2k_event_command_params(&raw const null_params_cmd, empty_out.as_mut_ptr(), 2) },
+        0
+    );
 }

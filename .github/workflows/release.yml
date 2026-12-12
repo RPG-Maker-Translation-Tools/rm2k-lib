@@ -1,23 +1,67 @@
 name: Release
 
 on:
-  push:
-    branches: [main]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
-    if: contains(github.event.head_commit.message, 'Release v')
-    runs-on: ubuntu-latest
+    name: Publish GitHub release
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      startsWith(github.event.workflow_run.head_commit.message, 'Release v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
     steps:
-      - name: Create tag and release
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+      - name: Verify release commit and publish archives
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          MESSAGE: ${{ github.event.head_commit.message }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
         run: |
-          TAG=$(printf '%s\n' "$MESSAGE" | grep -oE 'Release v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 | cut -d' ' -f2)
-          [ -n "$TAG" ] || { echo "no 'Release vX.Y.Z' in the commit message"; exit 1; }
-          gh release create "$TAG" --target "$GITHUB_SHA" --notes "All changes can be seen in the [CHANGELOG.md](https://github.com/$GH_REPO/blob/$TAG/CHANGELOG.md)."
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          SUBJECT=${MESSAGE%%$'\n'*}
+          [[ "$SUBJECT" == "Release v$VERSION" ]] || { echo "Expected release subject Release v$VERSION"; exit 1; }
+          TAG="v$VERSION"
+          cat > notes.md <<'EOF'
+          Prebuilt libraries are attached. Start with the README of the part you use:
+
+          - C library: [capi/README.md](https://github.com/@REPO@/blob/@TAG@/capi/README.md)
+          - WASM: [wasm/README.md](https://github.com/@REPO@/blob/@TAG@/wasm/README.md)
+          - Rust crate: [README.md](https://github.com/@REPO@/blob/@TAG@/README.md)
+
+          | Archive | Contents |
+          | --- | --- |
+          | `rm2k-x86_64-unknown-linux-gnu-std.tar.gz` | Linux x86_64 C library with `std`: `librm2k.so`, `librm2k.a`, `include/rm2k/rm2k.h` |
+          | `rm2k-x86_64-unknown-linux-gnu-nostd.tar.gz` | The same Linux C library without `std` |
+          | `rm2k-x86_64-pc-windows-msvc-std.tar.gz` | Windows x86_64 C library with `std`: `rm2k.dll`, `rm2k.dll.lib`, `rm2k.lib`, `rm2k.pdb`, header |
+          | `rm2k-x86_64-pc-windows-msvc-nostd.tar.gz` | The same Windows C library without `std` |
+          | `rm2k-wasm.tar.gz` | Wasm package for `--target web` |
+
+          Each archive includes LICENSE.md. SHA256SUMS.txt lists the SHA-256 of each archive. All changes: [CHANGELOG.md](https://github.com/@REPO@/blob/@TAG@/CHANGELOG.md)
+          EOF
+          sed -i "s|@REPO@|$GH_REPO|g; s|@TAG@|$TAG|g" notes.md
+          gh run download "$RUN_ID" --pattern 'dist-*' --dir dist
+          mkdir assets
+          find dist -name '*.tar.gz' -exec mv -t assets {} +
+          archives=(assets/*.tar.gz)
+          [[ "${#archives[@]}" -eq 5 && -f "${archives[0]}" ]]
+          (cd assets && sha256sum *.tar.gz > SHA256SUMS.txt)
+          gh release create "$TAG" --target "$SHA" --notes-file notes.md assets/*

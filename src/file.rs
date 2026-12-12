@@ -18,7 +18,7 @@ use crate::{
     diag::{DiagKind, DiagSink, NullSink},
     engine::{Engine, SaveOpt},
     error::ReadError,
-    field::LcfStruct,
+    field::{LcfStruct, check_consumed},
     rpg::{Database, Map, Save, TreeMap},
     sink::Sink,
     wire,
@@ -68,8 +68,10 @@ macro_rules! format_io {
         ///
         /// # Errors
         ///
-        /// Fails only when the file is too short to hold a header. A wrong magic, an unknown
-        /// chunk or a truncated field are all recovered from and reported as diagnostics.
+        /// Fails when the file is too short to hold a header, or, with a
+        /// [`StrictSink`](crate::diag::StrictSink), at the first recoverable problem
+        /// ([`ReadError::Strict`]). Otherwise a wrong magic, an unknown chunk or a truncated field
+        /// are recovered from and reported as diagnostics.
         pub fn $load(buf: &[u8]) -> Result<Loaded<'_, $ty<'_>>, ReadError> {
             let mut sink = NullSink;
             $load_with(buf, &mut sink)
@@ -94,10 +96,27 @@ macro_rules! format_io {
             let mut ctx = Ctx::new(Engine::R2K, diag);
             if header != $magic {
                 ctx.report(<$ty as LcfStruct>::NAME, 0, 0, DiagKind::BadMagic);
+                if let Some(diag) = ctx.latched() {
+                    return Err(ReadError::Strict(diag));
+                }
             }
 
             let mut chunks = ChunkIter::from_cursor(cur);
             let value = <$ty as LcfStruct>::read_stream(&mut chunks, &mut ctx);
+            let name = <$ty as LcfStruct>::NAME;
+            if $zero {
+                chunks.check_terminated(&mut ctx, name, 0);
+            }
+            if !$zero && chunks.terminated() && chunks.cursor().is_empty() {
+                // This root has no terminator, and saving would drop the one found.
+                let offset = chunks.cursor().offset().wrapping_sub(1);
+                ctx.report(name, 0, offset, DiagKind::TrailingBytes);
+            } else {
+                check_consumed(chunks.cursor(), &mut ctx, name, 0);
+            }
+            if let Some(diag) = ctx.latched() {
+                return Err(ReadError::Strict(diag));
+            }
             Ok(Loaded { value, header })
         }
 
@@ -157,7 +176,8 @@ pub fn load_tree_map(buf: &[u8]) -> Result<Loaded<'_, TreeMap<'_>>, ReadError> {
 ///
 /// # Errors
 ///
-/// As [`load_tree_map`].
+/// [`ReadError::UnexpectedEof`] if the buffer is too short to hold a header, or
+/// [`ReadError::Strict`] if `diag` latched a problem.
 pub fn load_tree_map_with<'a>(buf: &'a [u8], diag: &mut dyn DiagSink) -> Result<Loaded<'a, TreeMap<'a>>, ReadError> {
     let mut cur = Cursor::new(buf);
     let header = read_magic(&mut cur)?;
@@ -165,9 +185,16 @@ pub fn load_tree_map_with<'a>(buf: &'a [u8], diag: &mut dyn DiagSink) -> Result<
     let mut ctx = Ctx::new(Engine::R2K, diag);
     if header != wire::LMT_HEADER {
         ctx.report("TreeMap", 0, 0, DiagKind::BadMagic);
+        if let Some(diag) = ctx.latched() {
+            return Err(ReadError::Strict(diag));
+        }
     }
 
     let value = TreeMap::read_inline(&mut cur, &mut ctx);
+    check_consumed(&cur, &mut ctx, "TreeMap", 0);
+    if let Some(diag) = ctx.latched() {
+        return Err(ReadError::Strict(diag));
+    }
     Ok(Loaded { value, header })
 }
 

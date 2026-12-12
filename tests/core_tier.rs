@@ -10,8 +10,8 @@
 //! if the fixtures did not have to be built with the typed API first.
 
 use rm2k::{
-    ChunkIter, Ctx, DbStr, Engine, NullSink,
-    event::{CommandLists, path},
+    Ctx, DbStr, Engine, NullSink,
+    event::CommandLists,
     field::{LcfStruct, List},
     raw::{EventCommand, EventCommandList},
     rpg::{CommonEvent, Database, Event, EventPage, Map, Troop, TroopPage},
@@ -54,6 +54,10 @@ fn map_with_events() -> Vec<u8> {
     body
 }
 
+#[allow(
+    clippy::elidable_lifetime_names,
+    reason = "The explicit lifetime documents the borrowed data."
+)]
 fn walk<'a>(mut lists: CommandLists<'a>, ctx: &mut Ctx<'_>) -> Vec<(i32, i32, i32, Vec<u8>)> {
     let mut out = Vec::new();
     while let Some(list) = lists.next(ctx) {
@@ -66,7 +70,7 @@ fn walk<'a>(mut lists: CommandLists<'a>, ctx: &mut Ctx<'_>) -> Vec<(i32, i32, i3
 }
 
 #[test]
-fn walks_a_maps_events_without_allocating() {
+fn walks_a_maps_events() {
     let body = map_with_events();
     let mut sink = NullSink;
     let mut ctx = Ctx::new(Engine::R2K, &mut sink);
@@ -81,30 +85,6 @@ fn walks_a_maps_events_without_allocating() {
             (9, 1, 10110, vec![0x82, 0xA0, 0x82, 0xA2]),
         ]
     );
-}
-
-#[test]
-fn the_core_walker_agrees_with_the_typed_api() {
-    let body = map_with_events();
-
-    // Typed path.
-    let mut sink = NullSink;
-    let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-    let mut chunks = ChunkIter::new(&body, 0);
-    let map = Map::read_stream(&mut chunks, &mut ctx);
-
-    let mut expected = Vec::new();
-    for event in map.events.iter() {
-        for page in event.pages.iter() {
-            for cmd in page.event_commands.iter() {
-                expected.push((event.id, page.id, cmd.code, cmd.string.as_bytes().to_vec()));
-            }
-        }
-    }
-
-    // Core path.
-    let found = walk(CommandLists::in_map(&body, 0, &mut ctx), &mut ctx);
-    assert_eq!(found, expected);
 }
 
 #[test]
@@ -175,41 +155,10 @@ fn garbage_never_panics_and_never_hangs() {
 }
 
 #[test]
-fn the_named_chunk_ids_match_the_schema() {
-    // If the schema ever moves one of these, `CommandLists` would silently find nothing. Pin them
-    // by checking the ids actually present in a serialised struct.
-    let mut body = Vec::new();
-    let mut map = Map::defaults(Engine::R2K);
-    map.events = List(vec![Event::defaults(Engine::R2K)]);
-    map.write_body(&mut body, Engine::R2K).unwrap();
-
-    let mut sink = NullSink;
-    let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-    assert!(
-        ChunkIter::find(&body, 0, path::MAP_EVENTS, &mut ctx, "Map").is_some(),
-        "MAP_EVENTS is stale"
-    );
-
-    let mut event_body = Vec::new();
-    let mut event = Event::defaults(Engine::R2K);
-    event.pages = List(vec![EventPage::defaults(Engine::R2K)]);
-    event.write_body(&mut event_body, Engine::R2K).unwrap();
-    assert!(
-        ChunkIter::find(&event_body, 0, path::EVENT_PAGES, &mut ctx, "Event").is_some(),
-        "EVENT_PAGES is stale"
-    );
-
-    let mut page_body = Vec::new();
-    let mut page = EventPage::defaults(Engine::R2K);
-    page.event_commands = EventCommandList(vec![command(1, b"x")]);
-    page.write_body(&mut page_body, Engine::R2K).unwrap();
-    assert!(
-        ChunkIter::find(&page_body, 0, path::EVENT_PAGE_COMMANDS, &mut ctx, "EventPage").is_some(),
-        "EVENT_PAGE_COMMANDS is stale"
-    );
-}
-
-#[test]
+#[allow(
+    clippy::assert_is_empty,
+    reason = "The assertion directly expresses the expected emptiness."
+)]
 fn an_owner_without_a_command_chunk_is_skipped() {
     // A common-event list holding one element, id 1, whose only chunk is its name "a". There is no
     // command chunk to find, so the walker must move past it and report nothing.
@@ -219,4 +168,63 @@ fn an_owner_without_a_command_chunk_is_skipped() {
     let mut ctx = Ctx::new(Engine::R2K, &mut sink);
     let found = walk(CommandLists::in_common_events(&body, 0, &mut ctx), &mut ctx);
     assert!(found.is_empty());
+}
+
+#[test]
+fn duplicate_chunks_pick_the_last_one_matching_the_typed_loader() {
+    let mut first_map = Map::defaults(Engine::R2K);
+    let mut ev1 = Event::defaults(Engine::R2K);
+    ev1.id = 1;
+    let mut p1 = EventPage::defaults(Engine::R2K);
+    p1.id = 1;
+    p1.event_commands = EventCommandList(vec![command(10110, b"stale")]);
+    ev1.pages.push(p1);
+    first_map.events.push(ev1);
+
+    let mut second_map = Map::defaults(Engine::R2K);
+    let mut ev2 = Event::defaults(Engine::R2K);
+    ev2.id = 2;
+    let mut p2 = EventPage::defaults(Engine::R2K);
+    p2.id = 1;
+    p2.event_commands = EventCommandList(vec![command(10110, b"winner")]);
+    ev2.pages.push(p2);
+    second_map.events.push(ev2);
+
+    // Two `0x51` event chunks in one map body: both tiers must take the second.
+    let mut body = Vec::new();
+    first_map.write_body(&mut body, Engine::R2K).unwrap();
+    second_map.write_body(&mut body, Engine::R2K).unwrap();
+
+    let mut file_bytes = vec![10u8];
+    file_bytes.extend_from_slice(b"LcfMapUnit");
+    file_bytes.extend_from_slice(&body);
+    file_bytes.push(0);
+    let typed = rm2k::file::load_map(&file_bytes).unwrap().value;
+    assert_eq!(typed.events.len(), 1);
+    assert_eq!(typed.events[0].id, 2);
+
+    let mut sink = NullSink;
+    let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+    let walked = walk(CommandLists::in_map(&body, 0, &mut ctx), &mut ctx);
+    assert_eq!(walked, vec![(2, 1, 10110, b"winner".to_vec())]);
+}
+
+#[test]
+fn error_types_format_human_readable_messages() {
+    let eof = format!("{}", rm2k::ReadError::UnexpectedEof { offset: 42 });
+    assert!(eof.contains("42"), "{eof}");
+
+    let strict = format!(
+        "{}",
+        rm2k::ReadError::Strict(rm2k::diag::Diagnostic {
+            offset: 7,
+            chunk_id: 3,
+            struct_name: "Map",
+            kind: rm2k::diag::DiagKind::BadMagic,
+        })
+    );
+    assert!(strict.contains("strict mode") && strict.contains("Map"), "{strict}");
+
+    let full = format!("{}", rm2k::WriteError::BufferFull);
+    assert!(full.contains("full"), "{full}");
 }

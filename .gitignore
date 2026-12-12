@@ -18,3 +18,5 @@ benches/**/*.exe
 benches/**/*.pdb
 benches/**/*.obj
 benches/**/*.o
+
+wasm/pkg*

@@ -142,7 +142,11 @@ impl<'a> EventCommandIter<'a> {
     /// Yield the next command, or `None` at the terminator or end of payload.
     #[must_use]
     pub fn next(&mut self, ctx: &mut Ctx<'_>) -> Option<EventCommandRef<'a>> {
-        if self.done || self.cur.is_empty() {
+        if self.done {
+            return None;
+        }
+        if self.cur.is_empty() {
+            ctx.report("EventCommand", 0, self.cur.offset(), DiagKind::EventListCorrupt);
             self.done = true;
             return None;
         }
@@ -150,13 +154,17 @@ impl<'a> EventCommandIter<'a> {
         // A zero code is the terminator. The list ends with four zero bytes, being a command
         // whose code, indent, string length and parameter count are all zero.
         if self.cur.peek() == Some(0) {
-            self.cur.skip(4);
+            let offset = self.cur.offset();
+            let len = self.cur.remaining_len().min(4);
+            if self.cur.take(len) != Some([0u8; 4].as_slice()) {
+                ctx.report("EventCommand", 0, offset, DiagKind::EventListCorrupt);
+            }
             self.done = true;
             return None;
         }
 
         let offset = self.cur.offset();
-        let Some(code) = self.cur.varint() else {
+        let Some(code) = self.cur.varint_checked(ctx, "EventCommand", 0) else {
             self.recover(ctx, offset);
             return None;
         };
@@ -167,15 +175,15 @@ impl<'a> EventCommandIter<'a> {
             self.recover(ctx, offset);
             return None;
         }
-        let Some(indent) = self.cur.varint() else {
+        let Some(indent) = self.cur.varint_checked(ctx, "EventCommand", 0) else {
             self.recover(ctx, offset);
             return None;
         };
-        let Some(string) = self.cur.lstring() else {
+        let Some(string) = self.cur.lstring_checked(ctx, "EventCommand", 0) else {
             self.recover(ctx, offset);
             return None;
         };
-        let Some(param_count) = self.cur.varint() else {
+        let Some(param_count) = self.cur.varint_checked(ctx, "EventCommand", 0) else {
             self.recover(ctx, offset);
             return None;
         };
@@ -189,7 +197,7 @@ impl<'a> EventCommandIter<'a> {
         let params_start = self.cur.pos();
         let mut present = 0;
         while present < param_count.value {
-            if self.cur.varint().is_none() {
+            if self.cur.varint_checked(ctx, "EventCommand", 0).is_none() {
                 ctx.report("EventCommand", 0, offset, DiagKind::ShortChunk);
                 break;
             }
@@ -282,27 +290,35 @@ impl<'a> MoveCommandIter<'a> {
         }
 
         let offset = self.cur.offset();
-        let code = self.cur.varint()?.value as i32;
+        let Some(code) = self.cur.varint_checked(ctx, "MoveCommand", 0) else {
+            ctx.report("MoveCommand", 0, offset, DiagKind::ShortChunk);
+            // Consumed, so a caller that keeps asking is not told twice.
+            self.cur.skip(usize::MAX);
+            return None;
+        };
+        let code = code.value as i32;
         let mut out = MoveCommandRef {
             code,
             ..MoveCommandRef::default()
         };
 
         let ok = match code {
-            move_code::SWITCH_ON | move_code::SWITCH_OFF => self.read_ints(&mut out, 1),
-            move_code::CHANGE_GRAPHIC => self.read_string(&mut out) && self.read_ints(&mut out, 1),
-            move_code::PLAY_SOUND_EFFECT => self.read_string(&mut out) && self.read_ints(&mut out, 3),
+            move_code::SWITCH_ON | move_code::SWITCH_OFF => self.read_ints(ctx, &mut out, 1),
+            move_code::CHANGE_GRAPHIC => self.read_string(ctx, &mut out) && self.read_ints(ctx, &mut out, 1),
+            move_code::PLAY_SOUND_EFFECT => self.read_string(ctx, &mut out) && self.read_ints(ctx, &mut out, 3),
             _ => true,
         };
 
         if !ok {
             ctx.report("MoveCommand", 0, offset, DiagKind::ShortChunk);
+            // What is left belongs to this command, not to further ones.
+            self.cur.skip(usize::MAX);
         }
         Some(out)
     }
 
-    fn read_string(&mut self, out: &mut MoveCommandRef<'a>) -> bool {
-        match self.cur.lstring() {
+    fn read_string(&mut self, ctx: &mut Ctx<'_>, out: &mut MoveCommandRef<'a>) -> bool {
+        match self.cur.lstring_checked(ctx, "MoveCommand", 0) {
             Some(s) => {
                 out.string = s;
                 true
@@ -311,12 +327,12 @@ impl<'a> MoveCommandIter<'a> {
         }
     }
 
-    fn read_ints(&mut self, out: &mut MoveCommandRef<'a>, count: usize) -> bool {
+    fn read_ints(&mut self, ctx: &mut Ctx<'_>, out: &mut MoveCommandRef<'a>, count: usize) -> bool {
         for slot in [&mut out.parameter_a, &mut out.parameter_b, &mut out.parameter_c]
             .into_iter()
             .take(count)
         {
-            match self.cur.varint() {
+            match self.cur.varint_checked(ctx, "MoveCommand", 0) {
                 Some(v) => *slot = v.value as i32,
                 None => return false,
             }
@@ -438,7 +454,7 @@ pub struct CommandLists<'a> {
 impl<'a> CommandLists<'a> {
     /// Every command list in a map, from its root chunk stream.
     ///
-    /// `body` is the map's chunk stream: what [`load_map`](crate::file::load_map) parses, minus the
+    /// `body` is the map's chunk stream: what `file::load_map` parses, minus the
     /// file header.
     #[must_use]
     pub fn in_map(body: &'a [u8], base: u32, ctx: &mut Ctx<'_>) -> Self {

@@ -1,4 +1,4 @@
-//! Tests for `rm2k::setup` - RPG_RT's opt-in post-load fixups.
+//! Tests for `rm2k::setup` - `RPG_RT`'s opt-in post-load fixups.
 
 use rm2k::{
     Engine, LcfStruct, Packed,

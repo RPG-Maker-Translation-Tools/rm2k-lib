@@ -175,13 +175,22 @@ macro_rules! lcf_struct {
             /// Chunks this schema has no field for, kept verbatim so they survive a load/save
             /// cycle. See [`UnknownChunk`](crate::field::UnknownChunk).
             #[cfg_attr(feature = "serde", serde(default))]
-            #[cfg_attr(feature = "serde",
-                serde(skip_serializing_if = "rm2k::field::UnknownChunks::is_empty"))]
             pub unknown_chunks: $crate::field::UnknownChunks,
         }
 
         impl<$lt> $crate::field::LcfStruct<$lt> for $($ty)* {
             const NAME: &'static str = stringify!($name);
+
+            #[allow(unused_variables)]
+            fn default_heap_bytes(engine: $crate::engine::Engine) -> usize {
+                0 $(
+                    + {
+                        // Annotated so a `vec!` default gets the field's element type.
+                        let value: $fty = $crate::lcf_struct!(@default engine, $fty $(, $default)?);
+                        $crate::field::LcfField::heap_bytes(&value)
+                    }
+                )*
+            }
 
             #[allow(unused_variables)]
             fn defaults(engine: $crate::engine::Engine) -> Self {
@@ -238,13 +247,60 @@ macro_rules! lcf_struct {
             }
 
             #[allow(unused_variables)]
+            fn body_size(&self, engine: $crate::engine::Engine) -> u32 {
+                // Sized directly rather than by running `write_body` into a `CountSink`: a nested
+                // struct inside `write_body` is both sized and written, which would double the work
+                // at every level of nesting.
+                let mut total = self.unknown_chunks.total_size();
+                $(
+                    {
+                        let allowed = true
+                            $( && $crate::lcf_struct!(@allow engine, $flag $(= $fval)?) )*;
+
+                        if allowed {
+                            let fdefault =
+                                $crate::lcf_struct!(@default engine, $fty $(, $default)?);
+                            let write_field = (false
+                                $( || $crate::lcf_struct!(@force engine, $flag $(= $fval)?) )*)
+                                || $crate::field::LcfField::lcf_differs(&self.$fname, &fdefault);
+                            let need_size = write_field
+                                $( || $crate::lcf_struct!(@companion_needs_size
+                                    self, fdefault, $fname, $flag $(= $fval)?) )*;
+                            let len = if need_size {
+                                $crate::field::LcfField::lcf_size(&self.$fname, engine)
+                            } else {
+                                0
+                            };
+
+                            $(
+                                total += $crate::lcf_struct!(@companion_size
+                                    self, fdefault, len, $fname, $flag $(= $fval)?);
+                            )*
+
+                            if write_field {
+                                total += $crate::wire::varint_len($id)
+                                    + $crate::wire::varint_len(len)
+                                    + len;
+                            }
+                        }
+                    }
+                )*
+                total
+            }
+
+            #[allow(unused_variables)]
             fn write_body<S: $crate::sink::Sink>(
                 &self,
                 sink: &mut S,
                 engine: $crate::engine::Engine,
             ) -> ::core::result::Result<(), S::Error> {
+                let plan = self.unknown_chunks.plan_write(&[$($id),*]);
                 // Anything that preceded the first recognised chunk. See `UnknownChunk::anchor`.
-                self.unknown_chunks.write_anchored(sink, 0)?;
+                match &plan {
+                    ::core::option::Option::Some(p) => p.write_slot(sink, &self.unknown_chunks, 0)?,
+                    ::core::option::Option::None => self.unknown_chunks.write_anchored(sink, 0)?,
+                }
+                let mut __slot = 1usize;
                 $(
                     {
                         // Each modifier contributes one term, so the rules stay linear in the
@@ -258,19 +314,26 @@ macro_rules! lcf_struct {
                             // (`StructDefault<S>::make`), allocating per array-valued default.
                             let fdefault =
                                 $crate::lcf_struct!(@default engine, $fty $(, $default)?);
+                            let write_field = (false
+                                $( || $crate::lcf_struct!(@force engine, $flag $(= $fval)?) )*)
+                                || $crate::field::LcfField::lcf_differs(&self.$fname, &fdefault);
+                            let need_size = write_field
+                                $( || $crate::lcf_struct!(@companion_needs_size
+                                    self, fdefault, $fname, $flag $(= $fval)?) )*;
+                            let len = if need_size {
+                                $crate::field::LcfField::lcf_size(&self.$fname, engine)
+                            } else {
+                                0
+                            };
 
                             // A companion's id is always directly below its sibling's, so
                             // emitting it here keeps the stream in the order liblcf produces.
                             $(
                                 $crate::lcf_struct!(@companion
-                                    sink, self, fdefault, engine, $fname, $flag $(= $fval)?);
+                                    sink, self, fdefault, len, $fname, $flag $(= $fval)?);
                             )*
 
-                            let force = false
-                                $( || $crate::lcf_struct!(@force engine, $flag $(= $fval)?) )*;
-                            if force || $crate::field::LcfField::lcf_differs(&self.$fname, &fdefault) {
-                                let len =
-                                    $crate::field::LcfField::lcf_size(&self.$fname, engine);
+                            if write_field {
                                 $crate::wire::write_varint(sink, $id)?;
                                 $crate::wire::write_varint(sink, len)?;
                                 $crate::field::LcfField::write(&self.$fname, sink, engine)?;
@@ -280,9 +343,17 @@ macro_rules! lcf_struct {
                         // Outside the `allowed`/`force` guards on purpose: an unknown chunk keeps
                         // its place relative to the chunks that *are* written, whether or not the
                         // field it anchors to was elided or skipped for this engine.
-                        self.unknown_chunks.write_anchored(sink, $id)?;
+                        match &plan {
+                            ::core::option::Option::Some(p) => p.write_slot(sink, &self.unknown_chunks, __slot)?,
+                            ::core::option::Option::None => self.unknown_chunks.write_anchored(sink, $id)?,
+                        }
+                        __slot += 1;
                     }
                 )*
+                match &plan {
+                    ::core::option::Option::Some(p) => p.write_slot(sink, &self.unknown_chunks, __slot)?,
+                    ::core::option::Option::None => self.unknown_chunks.write_unmatched(sink, &[$($id),*])?,
+                }
                 ::core::result::Result::Ok(())
             }
         }
@@ -371,24 +442,73 @@ macro_rules! lcf_struct {
     (@is_companion $id:ident, db_version) => { false };
     (@is_companion $id:ident, is2k3) => { false };
 
+    // Does emitting this companion chunk need the sibling's `lcf_size`?
+    (@companion_needs_size $self:ident, $d:ident, $f:ident, size = $c:literal) => {
+        $crate::field::LcfField::element_count(&$self.$f)
+            != $crate::field::LcfField::element_count(&$d)
+    };
+    (@companion_needs_size $self:ident, $d:ident, $f:ident, size_persist = $c:literal) => { true };
+    (@companion_needs_size $self:ident, $d:ident, $f:ident, count = $c:literal) => { false };
+    (@companion_needs_size $self:ident, $d:ident, $f:ident, count_persist = $c:literal) => { false };
+    (@companion_needs_size $self:ident, $d:ident, $f:ident, persist) => { false };
+    (@companion_needs_size $self:ident, $d:ident, $f:ident, persist2k) => { false };
+    (@companion_needs_size $self:ident, $d:ident, $f:ident, db_version) => { false };
+    (@companion_needs_size $self:ident, $d:ident, $f:ident, is2k3) => { false };
+
+    // Encoded byte length of the companion chunk, if emitted.
+    (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, size = $c:literal) => {
+        if $crate::field::LcfField::element_count(&$self.$f)
+            != $crate::field::LcfField::element_count(&$d)
+        {
+            $crate::lcf_struct!(@companion_wire_len $c, $len)
+        } else {
+            0
+        }
+    };
+    (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, size_persist = $c:literal) => {
+        $crate::lcf_struct!(@companion_wire_len $c, $len)
+    };
+    (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, count = $c:literal) => {
+        if $crate::field::LcfField::element_count(&$self.$f)
+            != $crate::field::LcfField::element_count(&$d)
+        {
+            $crate::lcf_struct!(@companion_wire_len $c,
+                $crate::field::LcfField::element_count(&$self.$f))
+        } else {
+            0
+        }
+    };
+    (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, count_persist = $c:literal) => {
+        $crate::lcf_struct!(@companion_wire_len $c,
+            $crate::field::LcfField::element_count(&$self.$f))
+    };
+    (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, persist) => { 0 };
+    (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, persist2k) => { 0 };
+    (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, db_version) => { 0 };
+    (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, is2k3) => { 0 };
+
+    (@companion_wire_len $c:literal, $payload:expr) => {{
+        let payload = $payload;
+        let plen = $crate::wire::varint_len(payload);
+        $crate::wire::varint_len($c) + $crate::wire::varint_len(plen) + plen
+    }};
+
     // Emit the companion chunk, if this modifier is one.
     //
     // liblcf elides it when the sibling's *element count* matches the default's, decided separately
     // from whether the sibling is written. Seven of the 32 companions carry `PersistIfDefault`,
     // hence the `_persist` variants.
-    (@companion $s:ident, $self:ident, $d:ident, $e:ident, $f:ident, size = $c:literal) => {
+    (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, size = $c:literal) => {
         if $crate::field::LcfField::element_count(&$self.$f)
             != $crate::field::LcfField::element_count(&$d)
         {
-            $crate::lcf_struct!(@emit_companion $s, $c,
-                $crate::field::LcfField::lcf_size(&$self.$f, $e));
+            $crate::lcf_struct!(@emit_companion $s, $c, $len);
         }
     };
-    (@companion $s:ident, $self:ident, $d:ident, $e:ident, $f:ident, size_persist = $c:literal) => {
-        $crate::lcf_struct!(@emit_companion $s, $c,
-            $crate::field::LcfField::lcf_size(&$self.$f, $e));
+    (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, size_persist = $c:literal) => {
+        $crate::lcf_struct!(@emit_companion $s, $c, $len);
     };
-    (@companion $s:ident, $self:ident, $d:ident, $e:ident, $f:ident, count = $c:literal) => {
+    (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, count = $c:literal) => {
         if $crate::field::LcfField::element_count(&$self.$f)
             != $crate::field::LcfField::element_count(&$d)
         {
@@ -396,14 +516,14 @@ macro_rules! lcf_struct {
                 $crate::field::LcfField::element_count(&$self.$f));
         }
     };
-    (@companion $s:ident, $self:ident, $d:ident, $e:ident, $f:ident, count_persist = $c:literal) => {
+    (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, count_persist = $c:literal) => {
         $crate::lcf_struct!(@emit_companion $s, $c,
             $crate::field::LcfField::element_count(&$self.$f));
     };
-    (@companion $s:ident, $self:ident, $d:ident, $e:ident, $f:ident, persist) => {};
-    (@companion $s:ident, $self:ident, $d:ident, $e:ident, $f:ident, persist2k) => {};
-    (@companion $s:ident, $self:ident, $d:ident, $e:ident, $f:ident, db_version) => {};
-    (@companion $s:ident, $self:ident, $d:ident, $e:ident, $f:ident, is2k3) => {};
+    (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, persist) => {};
+    (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, persist2k) => {};
+    (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, db_version) => {};
+    (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, is2k3) => {};
 
     (@emit_companion $s:ident, $c:literal, $payload:expr) => {{
         let payload = $payload;
@@ -416,8 +536,8 @@ macro_rules! lcf_struct {
 /// Define a bit-packed boolean bundle.
 ///
 /// Flag bundles are the one place LCF really does pack bits, eight to a byte, least significant
-/// first. Not to be confused with [`BitArray`](crate::field::BitArray), whose misleading liblcf
-/// which stores one whole byte per boolean.
+/// first. Not to be confused with [`BitArray`](crate::field::BitArray), which stores one whole byte
+/// per boolean despite its liblcf name.
 ///
 /// ```
 /// # use rm2k::lcf_flags;
@@ -475,9 +595,9 @@ macro_rules! lcf_flags {
 
             fn read(
                 data: &'lcf [u8],
-                _ctx: &mut $crate::cursor::Ctx<'_>,
-                _owner: &'static str,
-                _id: u32,
+                ctx: &mut $crate::cursor::Ctx<'_>,
+                owner: &'static str,
+                id: u32,
             ) -> Self {
                 let mut out = Self::default();
                 let mut bit = 0usize;
@@ -489,7 +609,15 @@ macro_rules! lcf_flags {
                         .is_some_and(|byte| (byte >> (bit % 8)) & 1 != 0);
                     bit += 1;
                 )*
-                let _ = bit;
+                // `bit` is now the number of flags, 2003-only ones included. Writing drops the bits past it.
+                if bit % 8 != 0 && data.get(bit / 8).is_some_and(|byte| byte >> (bit % 8) != 0) {
+                    let offset = ctx.base().wrapping_add((bit / 8) as u32);
+                    ctx.report(owner, id, offset, $crate::diag::DiagKind::LossyValue);
+                }
+                if data.len() > bit.div_ceil(8) {
+                    let offset = ctx.base().wrapping_add(bit.div_ceil(8) as u32);
+                    ctx.report(owner, id, offset, $crate::diag::DiagKind::TrailingBytes);
+                }
                 out
             }
 

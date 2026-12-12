@@ -34,7 +34,6 @@ fn diagnostics_arrive_as_camel_case_objects() {
     // A wrong magic is recoverable: the file still loads, and the problem is reported.
     let mut bytes = vec![10u8];
     bytes.extend_from_slice(b"NotAnLcfDb");
-    bytes.push(0);
 
     let loaded = rm2k_wasm::load_database(&bytes).unwrap();
     let diagnostics = Array::from(&loaded.diagnostics);
@@ -48,7 +47,7 @@ fn diagnostics_arrive_as_camel_case_objects() {
     assert!(get(&first, "structName").is_string());
     assert!(get(&first, "chunkId").as_f64().is_some());
     assert!(get(&first, "offset").as_f64().is_some());
-    assert!(Object::keys(first.unchecked_ref::<Object>()).length() == 4);
+    assert_eq!(Object::keys(first.unchecked_ref::<Object>()).length(), 4);
 }
 
 #[wasm_bindgen_test]
@@ -86,10 +85,4 @@ fn a_preserved_header_comes_back_from_the_browser_path() {
     assert_eq!(loaded.header, b"Custom");
     let round_tripped = rm2k_wasm::save_map(loaded.value, rm2k_wasm::Engine::R2K, true, &loaded.header).unwrap();
     assert_eq!(round_tripped, bytes);
-}
-
-#[wasm_bindgen_test]
-fn engine_from_ldb_id_classifies_the_raw_value() {
-    assert!(rm2k_wasm::engine_from_ldb_id(2003) == rm2k_wasm::Engine::R2K3);
-    assert!(rm2k_wasm::engine_from_ldb_id(2000) == rm2k_wasm::Engine::R2K);
 }

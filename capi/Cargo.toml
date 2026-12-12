@@ -2,7 +2,6 @@
 name = "rm2k-capi"
 version.workspace = true
 edition.workspace = true
-# thiserror's no_std build needs 1.81: below that its build.rs enables `std`, which clashes with this crate's panic handler.
 rust-version.workspace = true
 description.workspace = true
 license.workspace = true
@@ -10,11 +9,12 @@ publish = false
 
 [package.metadata.capi.header]
 name = "rm2k"
-subdirectory = false
+subdirectory = "rm2k"
 
 [package.metadata.capi.pkg_config]
 name = "rm2k"
 filename = "rm2k"
+strip_include_path_components = 1
 
 [package.metadata.capi.library]
 name = "rm2k"
@@ -22,14 +22,16 @@ name = "rm2k"
 [lib]
 name = "rm2k"
 crate-type = ["cdylib", "staticlib", "rlib"]
-doctest = false
 
 [features]
 default = ["std"]
-std = ["rm2k/std"]
+std = ["rm2k-core/std"]
 capi = []
 
 [dependencies]
-rm2k = { package = "rm2k-lib", path = "..", default-features = false, features = [
+rm2k-core = { package = "rm2k-lib", path = "..", default-features = false, features = [
     "alloc",
 ] }
+
+[lints]
+workspace = true

@@ -17,8 +17,9 @@ use crate::{
 /// Parse-time context threaded through every read: the target engine, and where to report
 /// recoverable problems.
 ///
-/// It also carries the string-list entry budget for the load. Reuse one `Ctx` across several loads and
-/// they share what the earlier ones left, so a fresh `Ctx` per load is the usual pattern.
+/// It also carries the load's diagnostic, string-list entry and struct-list memory budgets. Reuse one
+/// `Ctx` across several loads and they share what the earlier ones left, so a fresh `Ctx` per load is the
+/// usual pattern.
 ///
 /// The sink is `dyn` on purpose: diagnostics are the cold path, so the indirect call is free in
 /// practice, while monomorphising ~70 generated `read` methods per sink type would bloat code.
@@ -26,28 +27,38 @@ use crate::{
 pub struct Ctx<'d> {
     pub engine: Engine,
     diag: &'d mut dyn DiagSink,
-    entries: EntryBudget<'d>,
+    reports_left: u32,
+    #[cfg(feature = "alloc")]
+    budget: Budget,
+    #[cfg(feature = "alloc")]
+    base: u32,
 }
 
-/// Most string-list entries one load may produce across every list it reads: 1,048,576 entries, 16 MiB
-/// on a 64-bit host. Real files sit far below it. The bound stops a crafted file from expanding
-/// loading without limit, including by repeating a chunk.
-pub(crate) const ENTRY_BUDGET: u64 = 1 << 20;
+/// Most string-list entries one load may produce across every list it reads: 1,048,576 entries, 24 MiB
+/// on a 64-bit host.
+///
+/// Real files sit far below it. The bound stops a crafted file from expanding loading without limit,
+/// including by repeating a chunk.
+pub const ENTRY_BUDGET: u64 = 1 << 20;
 
-/// The entries a load may still produce. The root `Ctx` owns the count. A reborrowed one borrows its
-/// parent's, so every nested struct draws on the same budget.
-enum EntryBudget<'d> {
-    Root(u64),
-    Nested(&'d mut u64),
-}
+/// Most memory, in bytes, one load may take for struct-list elements, event and move commands and
+/// unknown chunks: 64 MiB.
+///
+/// Each is charged its inline `size_of`, plus what a list element's schema defaults allocate, so a crafted file cannot turn a byte or two into tens or
+/// hundreds of bytes each without limit. Real files sit far below it.
+pub const STRUCT_BUDGET: u64 = 1 << 26;
 
-impl EntryBudget<'_> {
-    fn left(&mut self) -> &mut u64 {
-        match self {
-            Self::Root(left) => left,
-            Self::Nested(left) => left,
-        }
-    }
+/// Most diagnostics one load passes to its sink: 65,536. The last of them is
+/// [`DiagKind::EntryBudgetExhausted`], standing for itself and every later one.
+///
+/// Without it, a crafted file earns a diagnostic for every two bytes.
+pub const DIAG_BUDGET: u32 = 1 << 16;
+
+/// What a load may still produce: string-list entries and element bytes.
+#[cfg(feature = "alloc")]
+struct Budget {
+    entries: u64,
+    struct_bytes: u64,
 }
 
 impl<'d> Ctx<'d> {
@@ -55,16 +66,38 @@ impl<'d> Ctx<'d> {
         Self {
             engine,
             diag,
-            entries: EntryBudget::Root(ENTRY_BUDGET),
+            reports_left: DIAG_BUDGET,
+            #[cfg(feature = "alloc")]
+            budget: Budget {
+                entries: ENTRY_BUDGET,
+                struct_bytes: STRUCT_BUDGET,
+            },
+            #[cfg(feature = "alloc")]
+            base: 0,
         }
+    }
+
+    /// File-absolute offset of the chunk payload being read. A field codec starts its cursor here,
+    /// so diagnostics inside nested structs point into the whole file.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    #[inline]
+    pub const fn base(&self) -> u32 {
+        self.base
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    pub(crate) const fn set_base(&mut self, base: u32) {
+        self.base = base;
     }
 
     /// Take `count` entries from the load's string-list budget. Returns `false`, taking nothing, when
     /// fewer remain. Only the `alloc`-gated string lists spend the budget.
     #[cfg(feature = "alloc")]
     #[inline]
-    pub(crate) fn take_entries(&mut self, count: u64) -> bool {
-        let left = self.entries.left();
+    pub(crate) const fn take_entries(&mut self, count: u64) -> bool {
+        let left = &mut self.budget.entries;
         if count > *left {
             return false;
         }
@@ -72,23 +105,35 @@ impl<'d> Ctx<'d> {
         true
     }
 
-    /// Reborrow for a nested struct.
-    ///
-    /// Schema depth is fixed by the format (four levels at most: `Database` -> `Troop` ->
-    /// `TroopPage` -> `EventCommand`), so recursive descent is safe. It would not be for an
-    /// attacker-controlled shape.
+    /// Take `bytes` from the load's element budget. Returns `false`, taking nothing, when fewer
+    /// remain. Only `alloc`-gated loading spends the budget.
+    #[cfg(feature = "alloc")]
     #[inline]
-    pub fn reborrow(&mut self) -> Ctx<'_> {
-        Ctx {
-            engine: self.engine,
-            diag: &mut *self.diag,
-            entries: EntryBudget::Nested(self.entries.left()),
+    pub(crate) const fn take_struct_bytes(&mut self, bytes: u64) -> bool {
+        let left = &mut self.budget.struct_bytes;
+        if bytes > *left {
+            return false;
         }
+        *left -= bytes;
+        true
     }
 
-    /// Record a recoverable problem.
+    /// Struct-list bytes the load may still take.
+    #[cfg(feature = "alloc")]
+    #[inline]
+    pub(crate) const fn struct_bytes_left(&self) -> u64 {
+        self.budget.struct_bytes
+    }
+
+    /// Record a recoverable problem, up to [`DIAG_BUDGET`] of them.
     #[inline]
     pub fn report(&mut self, struct_name: &'static str, chunk_id: u32, offset: u32, kind: DiagKind) {
+        let kind = match self.reports_left {
+            0 => return,
+            1 => DiagKind::EntryBudgetExhausted,
+            _ => kind,
+        };
+        self.reports_left -= 1;
         self.diag.push(Diagnostic {
             offset,
             chunk_id,
@@ -101,14 +146,14 @@ impl<'d> Ctx<'d> {
     #[must_use]
     #[inline]
     pub fn should_abort(&self) -> bool {
-        self.diag.should_abort()
+        self.diag.latched().is_some()
     }
 
     /// The latched diagnostic, if the sink latches one.
     #[must_use]
     #[inline]
     pub fn latched(&self) -> Option<Diagnostic> {
-        self.diag.first()
+        self.diag.latched()
     }
 }
 
@@ -251,6 +296,39 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Consume an element count. A negative one is reported and read as `0`.
+    #[inline]
+    pub(crate) fn count(&mut self, ctx: &mut Ctx<'_>, struct_name: &'static str, chunk_id: u32) -> usize {
+        let offset = self.offset();
+        let count = self.varint_lenient(ctx, struct_name, chunk_id);
+        if count < 0 {
+            ctx.report(struct_name, chunk_id, offset, DiagKind::BadVarint);
+        }
+        count.max(0) as usize
+    }
+
+    /// Consume a compressed integer, reporting [`DiagKind::BadVarint`] when it overflows the 5-byte
+    /// cap. Unlike [`varint_lenient`](Self::varint_lenient), end of input is still `None`, for the
+    /// callers that have their own recovery for it.
+    #[must_use]
+    #[inline]
+    pub fn varint_checked(&mut self, ctx: &mut Ctx<'_>, struct_name: &'static str, chunk_id: u32) -> Option<Varint> {
+        let offset = self.offset();
+        let v = self.varint()?;
+        if v.overflow {
+            ctx.report(struct_name, chunk_id, offset, DiagKind::BadVarint);
+        }
+        Some(v)
+    }
+
+    /// [`lstring`](Self::lstring), reporting a length that overflows the 5-byte cap.
+    #[must_use]
+    #[inline]
+    pub fn lstring_checked(&mut self, ctx: &mut Ctx<'_>, struct_name: &'static str, chunk_id: u32) -> Option<&'a [u8]> {
+        let len = self.varint_checked(ctx, struct_name, chunk_id)?;
+        self.take(len.value as usize)
+    }
+
     /// Consume a 64-bit compressed integer.
     #[must_use]
     #[inline]
@@ -282,6 +360,11 @@ impl<'a> Cursor<'a> {
     }
 
     /// Consume a little-endian `i32`.
+    ///
+    /// The raw form used inside packed arrays. A bare `Int32` **field** is a compressed integer
+    /// instead ([`varint`](Self::varint)). liblcf's comment on
+    /// `LcfWriter::Write<int32_t>(&Vec<int32_t>)` says otherwise, and is wrong
+    /// (`src/writer_lcf.cpp:101`).
     #[must_use]
     #[inline]
     pub fn i32_le(&mut self) -> Option<i32> {
@@ -340,6 +423,7 @@ impl<'a> Chunk<'a> {
 pub struct ChunkIter<'a> {
     cur: Cursor<'a>,
     done: bool,
+    terminated: bool,
 }
 
 impl<'a> ChunkIter<'a> {
@@ -350,6 +434,7 @@ impl<'a> ChunkIter<'a> {
         Self {
             cur: Cursor::with_base(buf, base),
             done: false,
+            terminated: false,
         }
     }
 
@@ -357,7 +442,11 @@ impl<'a> ChunkIter<'a> {
     #[must_use]
     #[inline]
     pub const fn from_cursor(cur: Cursor<'a>) -> Self {
-        Self { cur, done: false }
+        Self {
+            cur,
+            done: false,
+            terminated: false,
+        }
     }
 
     /// The underlying cursor, positioned after the last chunk yielded.
@@ -378,6 +467,21 @@ impl<'a> ChunkIter<'a> {
         self.cur
     }
 
+    /// Whether the terminating zero id has been read.
+    #[must_use]
+    #[inline]
+    pub const fn terminated(&self) -> bool {
+        self.terminated
+    }
+
+    /// Report a stream that ran out of bytes before its terminating zero id. For every stream but the
+    /// `LDB` and `LSD` roots, which have none. A broken frame sets `done` and has reported itself.
+    pub(crate) fn check_terminated(&self, ctx: &mut Ctx<'_>, struct_name: &'static str, chunk_id: u32) {
+        if !self.done && self.cur.is_empty() {
+            ctx.report(struct_name, chunk_id, self.cur.offset(), DiagKind::ShortChunk);
+        }
+    }
+
     /// Bytes left unread after the stream terminated.
     #[must_use]
     #[inline]
@@ -395,6 +499,7 @@ impl<'a> ChunkIter<'a> {
         let start = cur.pos();
         let mut chunks = Self::from_cursor(cur.clone());
         while chunks.next(ctx, struct_name).is_some() {}
+        chunks.check_terminated(ctx, struct_name, 0);
         *cur = chunks.into_cursor();
         cur.buf().get(start..cur.pos()).unwrap_or(&[])
     }
@@ -402,17 +507,18 @@ impl<'a> ChunkIter<'a> {
     /// Find one chunk in a stream by id, without allocating.
     ///
     /// `O(chunks)`, which is the only option: a chunk stream has no index and its entries are
-    /// variable-width. Fine for reaching one known field; walk the stream yourself if you want
-    /// several.
+    /// variable-width. When the same id appears more than once, the last one wins, matching
+    /// `LcfStruct::read_stream`.
     #[must_use]
     pub fn find(body: &'a [u8], base: u32, id: u32, ctx: &mut Ctx<'_>, struct_name: &'static str) -> Option<Chunk<'a>> {
         let mut chunks = Self::new(body, base);
+        let mut found = None;
         while let Some(chunk) = chunks.next(ctx, struct_name) {
             if chunk.id == id {
-                return Some(chunk);
+                found = Some(chunk);
             }
         }
-        None
+        found
     }
 
     /// Yield the next chunk.
@@ -435,6 +541,8 @@ impl<'a> ChunkIter<'a> {
             }
             Some(v) => v.value,
             None => {
+                // The buffer is not empty, so this is an id cut short.
+                ctx.report(struct_name, 0, id_offset, DiagKind::ShortChunk);
                 self.done = true;
                 return None;
             }
@@ -443,6 +551,7 @@ impl<'a> ChunkIter<'a> {
         // Id 0 terminates the struct (`src/reader_struct_impl.h:68`).
         if id == 0 {
             self.done = true;
+            self.terminated = true;
             return None;
         }
 
@@ -504,7 +613,7 @@ impl<'a> ListItem<'a> {
 
 /// Walks an indexed list without allocating.
 ///
-/// The core-tier counterpart to [`List<T>`](crate::field::List), which needs `alloc` because it
+/// The core-tier counterpart to `List<T>`, which needs `alloc` because it
 /// materialises every element. This yields borrowed spans instead, so an embedded consumer can
 /// reach one map's events, or one actor's name, without a heap.
 #[derive(Clone, Debug)]
@@ -512,6 +621,8 @@ pub struct ListWalker<'a> {
     cur: Cursor<'a>,
     left: u32,
     name: &'static str,
+    /// The declared count is more than the payload can hold; not yet reported.
+    short: bool,
 }
 
 impl<'a> ListWalker<'a> {
@@ -521,14 +632,15 @@ impl<'a> ListWalker<'a> {
     #[must_use]
     pub fn new(body: &'a [u8], base: u32, ctx: &mut Ctx<'_>, struct_name: &'static str) -> Self {
         let mut cur = Cursor::with_base(body, base);
-        let count = cur.varint_lenient(ctx, struct_name, 0);
+        let declared = cur.count(ctx, struct_name, 0);
         // Each element costs at least two bytes (an id and a terminator), which bounds a count
         // that came from a hostile file.
-        let left = (count.max(0) as usize).min(cur.remaining_len() / 2 + 1) as u32;
+        let left = declared.min(cur.remaining_len() / 2 + 1);
         Self {
             cur,
-            left,
+            left: left as u32,
             name: struct_name,
+            short: left < declared,
         }
     }
 
@@ -543,6 +655,11 @@ impl<'a> ListWalker<'a> {
     #[must_use]
     pub fn next(&mut self, ctx: &mut Ctx<'_>) -> Option<ListItem<'a>> {
         if self.left == 0 || self.cur.is_empty() {
+            if self.left != 0 || self.short {
+                ctx.report(self.name, 0, self.cur.offset(), DiagKind::ShortChunk);
+                self.left = 0;
+                self.short = false;
+            }
             return None;
         }
         self.left -= 1;

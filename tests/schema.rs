@@ -6,12 +6,15 @@
 //! any one real struct. The macros are `#[macro_export]`, so they - like everything else they
 //! generate - are `pub`, and this lives as an ordinary integration test rather than inline.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
+)]
 use rm2k::{
     diag::{DiagKind, Diagnostic},
     field::Strings,
-    rpg::enums::AnimationTimingFlashScope,
     {BitArray, ChunkIter, Ctx, DbStr, Engine, LcfField, LcfStruct, List, NullSink, Packed, UnknownChunks},
-    {lcf_enum, lcf_flags, lcf_struct},
+    {lcf_enum, lcf_flags, lcf_strings, lcf_struct},
 };
 
 lcf_struct! {
@@ -35,6 +38,35 @@ lcf_struct! {
         0x3F skills: List<Learning>, persist,
         0x48 state_ranks: Packed<u8>, size = 0x47,
         0x4A attribute_ranks: BitArray<'a>, count = 0x49,
+    }
+}
+
+lcf_struct! {
+    /// A `count` companion on a field wider than a byte, so the element count and the byte length differ.
+    #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+    pub struct Wide {
+        0x02 values: Packed<i16>, count = 0x01,
+    }
+}
+
+lcf_struct! {
+    /// Two string fields around an integer, for `lcf_strings!`.
+    #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+    #[cfg_attr(feature = "serde", serde(bound(deserialize = "")))]
+    pub struct Labelled<'a> {
+        0x01 name: DbStr<'a>,
+        0x02 level: i32 = 0,
+        0x03 title: DbStr<'a>,
+    }
+}
+
+lcf_strings!(Labelled<'a> { name, title });
+
+lcf_flags! {
+    /// Twenty flags: wider than two bytes, so the writer flushes full bytes and a partial tail.
+    pub struct TwentyFlags {
+        f00, f01, f02, f03, f04, f05, f06, f07, f08, f09,
+        f10, f11, f12, f13, f14, f15, f16, f17, f18, f19,
     }
 }
 
@@ -99,24 +131,17 @@ fn reads_a_string_and_an_integer() {
 }
 
 #[test]
-fn unknown_chunks_do_not_derail_the_fields_around_them() {
-    let buf = [0x7F, 0x02, 0xDE, 0xAD, 0x01, 0x03, b'B', b'o', b'b', 0x00];
-    let actor = read_actor(&buf, Engine::R2K);
-    assert_eq!(actor.name.as_bytes(), b"Bob");
-    // Kept rather than dropped; see the `unknown chunks` section at the bottom of this file.
-    assert_eq!(actor.unknown_chunks.len(), 1);
-}
-
-#[test]
 fn unknown_chunks_are_reported() {
     let buf = [0x7F, 0x02, 0xDE, 0xAD, 0x00];
     let mut sink: Vec<Diagnostic> = Vec::new();
     // Scoped so the context releases its borrow of `sink` before the assertions read it.
-    {
+    let actor = {
         let mut ctx = Ctx::new(Engine::R2K, &mut sink);
         let mut chunks = ChunkIter::new(&buf, 0);
-        let _ = Actor::read_stream(&mut chunks, &mut ctx);
-    }
+        Actor::read_stream(&mut chunks, &mut ctx)
+    };
+    // Preserved is not understood: the chunk is kept and still reported.
+    assert_eq!(actor.unknown_chunks.len(), 1);
     assert_eq!(sink.len(), 1);
     assert_eq!(sink[0].kind, DiagKind::UnknownChunk);
     assert_eq!(sink[0].chunk_id, 0x7F);
@@ -158,15 +183,17 @@ fn companion_count_chunk_holds_the_element_count_not_the_byte_length() {
     // 0x49 companion carries 5 (elements), 0x4A carries the 5 raw bytes.
     let expected = vec![0x3F, 0x01, 0x00, 0x49, 0x01, 0x05, 0x4A, 0x05, 0, 1, 0, 1, 1];
     assert_eq!(out, expected);
-}
 
-#[test]
-fn companion_is_elided_when_the_element_count_matches_the_default() {
-    let actor = Actor::defaults(Engine::R2K);
+    // A bit array has one byte per element, so that case cannot tell the two apart. Three `i16`s are
+    // three elements but six bytes.
     let mut out = Vec::new();
-    actor.write_body(&mut out, Engine::R2K).unwrap();
-    assert!(!out.contains(&0x47), "empty array must not emit a size companion");
-    assert!(!out.contains(&0x49));
+    Wide {
+        values: Packed(vec![1, 2, 3]),
+        unknown_chunks: UnknownChunks::new(),
+    }
+    .write_body(&mut out, Engine::R2K)
+    .unwrap();
+    assert_eq!(out, [0x01, 0x01, 0x03, 0x02, 0x06, 1, 0, 2, 0, 3, 0]);
 }
 
 #[test]
@@ -356,13 +383,6 @@ fn r2k_output_drops_the_2k3_flags_and_shrinks_to_one_byte() {
 // ---- enums -------------------------------------------------------------------------------
 
 #[test]
-fn enum_constants_and_names() {
-    assert_eq!(ActorCondition::NORMAL.get(), 0);
-    assert_eq!(ActorCondition::POISON.name(), Some("POISON"));
-    assert_eq!(ActorCondition(99).name(), None);
-}
-
-#[test]
 fn unknown_enum_values_survive_a_round_trip() {
     // A real Rust `enum` would have to reject or lose this; the newtype keeps it exactly.
     let value = ActorCondition(4242);
@@ -469,31 +489,6 @@ fn an_unknown_chunk_survives_its_anchor_field_being_elided() {
 }
 
 #[test]
-fn a_kept_chunk_is_still_reported_as_a_diagnostic() {
-    // Preserved is not understood: a caller asking for strictness must still hear about it.
-    let blank = Diagnostic {
-        offset: 0,
-        chunk_id: 0,
-        struct_name: "",
-        kind: DiagKind::UnknownChunk,
-    };
-    let mut slots = [blank; 4];
-    let mut sink = rm2k::SliceSink::new(&mut slots);
-    let buf = chunk(0x40, b"\x01");
-
-    let actor = {
-        let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-        let mut chunks = ChunkIter::new(&buf, 0);
-        Actor::read_stream(&mut chunks, &mut ctx)
-    };
-
-    assert_eq!(actor.unknown_chunks.len(), 1);
-    assert_eq!(sink.as_slice().len(), 1);
-    assert_eq!(sink.as_slice()[0].kind, DiagKind::UnknownChunk);
-    assert_eq!(sink.as_slice()[0].chunk_id, 0x40);
-}
-
-#[test]
 fn unknown_chunks_nested_in_a_list_element_round_trip() {
     // The store is per struct, so a list element keeps its own - the case a single file-level
     // side table could not represent.
@@ -520,28 +515,33 @@ fn unknown_chunks_nested_in_a_list_element_round_trip() {
 
 #[test]
 fn an_enum_converts_from_integers_names_its_values_and_defaults_to_zero() {
-    let scope = AnimationTimingFlashScope::from(2);
-    assert_eq!(scope, AnimationTimingFlashScope::SCREEN);
-    assert_eq!(scope.get(), 2);
-    assert_eq!(scope.name(), Some("SCREEN"));
-    assert_eq!(AnimationTimingFlashScope::from(9).name(), None);
+    assert_eq!(ActorCondition::NORMAL.get(), 0);
+    let value = ActorCondition::from(1);
+    assert_eq!(value, ActorCondition::POISON);
+    assert_eq!(value.get(), 1);
+    assert_eq!(value.name(), Some("POISON"));
+    assert_eq!(ActorCondition::from(9).name(), None);
     assert_eq!(
-        <AnimationTimingFlashScope as LcfField>::field_default(Engine::R2K),
-        AnimationTimingFlashScope::NOTHING
+        <ActorCondition as LcfField>::field_default(Engine::R2K),
+        ActorCondition::NORMAL
     );
 }
 
 #[test]
-fn visit_strings_reaches_every_string_field() {
-    let mut actor = rm2k::rpg::Actor::defaults(Engine::R2K);
-    actor.name = DbStr::from_bytes(b"Hero");
-    let mut names = Vec::new();
-    actor.visit_strings(&mut |name, _| names.push(name));
-    assert_eq!(names, ["name", "title", "character_name", "face_name", "skill_name"]);
+fn visit_strings_reaches_every_listed_string_field() {
+    let mut value = Labelled::defaults(Engine::R2K);
+    value.name = DbStr::from_bytes(b"Hero");
+    value.title = DbStr::from_bytes(b"Sir");
+    let mut seen = Vec::new();
+    value.visit_strings(&mut |field, text| seen.push((field, text.as_bytes().to_vec())));
+    assert_eq!(seen, [("name", b"Hero".to_vec()), ("title", b"Sir".to_vec())]);
 }
 
 #[test]
 fn a_struct_exposes_its_unknown_chunks_through_the_trait() {
+    let buf = chunk(0x40, b"\x01");
+    let actor = read_actor(&buf, Engine::R2K);
+    assert_eq!(actor.unknown_chunks().len(), 1);
     assert!(Actor::defaults(Engine::R2K).unknown_chunks().is_empty());
 }
 
@@ -559,24 +559,22 @@ fn flags_flush_each_full_byte_and_then_the_partial_tail() {
         turn_actor: false,
         command_actor: true,
     };
-    // Ten bits under 2003: the eighth fills a byte, and the last two spill into a second.
+    // Ten bits under 2003: the eighth fills a byte, and the last two spill into a second. (The 2000
+    // output, which drops the 2003-only tail, is pinned by `r2k_output_drops_the_2k3_flags...`.)
     let mut out = Vec::new();
     flags.write(&mut out, Engine::R2K3).unwrap();
     assert_eq!(out, [0x01, 0x02]);
-
-    // Under 2000 the 2003-only tail is skipped, so the same flags fit one byte.
-    let mut r2k = Vec::new();
-    flags.write(&mut r2k, Engine::R2K).unwrap();
-    assert_eq!(r2k, [0x01]);
 }
 
 #[test]
 fn a_flag_bundle_wider_than_a_byte_writes_and_reads_back_bit_for_bit() {
     // Twenty flags pack into three bytes. Bit 8 starts the second byte and bit 19 lands in the third,
     // so the writer's byte flush and its final partial byte both run.
-    let mut flags = rm2k::rpg::EasyRpgStateRuntimeFlags::DEFAULT;
-    flags.patch_maniac_on = true;
-    flags.use_r2k_battle_system_off = true;
+    let flags = TwentyFlags {
+        f08: true,
+        f19: true,
+        ..TwentyFlags::DEFAULT
+    };
 
     let mut bytes = Vec::new();
     LcfField::write(&flags, &mut bytes, Engine::R2K).unwrap();
@@ -584,6 +582,22 @@ fn a_flag_bundle_wider_than_a_byte_writes_and_reads_back_bit_for_bit() {
 
     let mut sink = NullSink;
     let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-    let read = <rm2k::rpg::EasyRpgStateRuntimeFlags as LcfField>::read(&bytes, &mut ctx, "Test", 0);
+    let read = <TwentyFlags as LcfField>::read(&bytes, &mut ctx, "Test", 0);
     assert_eq!(read, flags);
+}
+
+#[test]
+fn a_bundle_of_exactly_eight_flags_writes_one_byte_and_no_empty_tail() {
+    lcf_flags! {
+        pub struct EightFlags { a, b, c, d, e, f, g, h }
+    }
+    let flags = EightFlags {
+        a: true,
+        h: true,
+        ..EightFlags::default()
+    };
+    let mut out = Vec::new();
+    flags.write(&mut out, Engine::R2K).unwrap();
+    assert_eq!(out, [0x81], "the full byte is flushed once, with nothing after it");
+    assert_eq!(flags.lcf_size(Engine::R2K), 1);
 }

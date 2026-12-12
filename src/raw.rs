@@ -13,7 +13,7 @@ use crate::{
     diag::DiagKind,
     engine::Engine,
     event::{EventCommandIter, MoveCommandIter, move_code},
-    field::{DbStr, LcfField, Packed},
+    field::{DbStr, LcfField, Packed, check_consumed},
     sink::Sink,
     wire,
 };
@@ -33,7 +33,8 @@ impl<'a> LcfField<'a> for EmptyBlock {
         Self
     }
     #[inline]
-    fn read(_data: &'a [u8], _ctx: &mut Ctx<'_>, _owner: &'static str, _id: u32) -> Self {
+    fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
+        check_consumed(&Cursor::with_base(data, ctx.base()), ctx, owner, id);
         Self
     }
     #[inline]
@@ -106,7 +107,7 @@ impl<'a> LcfField<'a> for Rect {
     }
 
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-        let mut cur = Cursor::new(data);
+        let mut cur = Cursor::with_base(data, ctx.base());
         let mut out = Self::default();
         for slot in [&mut out.left, &mut out.top, &mut out.right, &mut out.bottom] {
             match cur.u32_le() {
@@ -116,6 +117,10 @@ impl<'a> LcfField<'a> for Rect {
                     break;
                 }
             }
+        }
+        // A short payload was reported above, and has nothing left over.
+        if data.len() > 16 {
+            check_consumed(&cur, ctx, owner, id);
         }
         out
     }
@@ -159,7 +164,7 @@ impl<'a> LcfField<'a> for Equipment {
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let mut out = Self::default();
         if data.len() != Self::SIZE as usize {
-            ctx.report(owner, id, 0, DiagKind::ShortChunk);
+            ctx.report(owner, id, ctx.base(), DiagKind::ShortChunk);
             return out;
         }
         let mut cur = Cursor::new(data);
@@ -231,7 +236,7 @@ impl<'a> LcfField<'a> for Parameters {
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let per = data.len() / 6;
         if data.len() % 6 != 0 {
-            ctx.report(owner, id, 0, DiagKind::RaggedArray);
+            ctx.report(owner, id, ctx.base(), DiagKind::RaggedArray);
         }
         let mut out = Self::default();
         for (index, slot) in [
@@ -316,16 +321,27 @@ impl<'a> LcfField<'a> for EventCommandList<'a> {
         Self(Vec::new())
     }
 
-    fn read(data: &'a [u8], ctx: &mut Ctx<'_>, _owner: &'static str, _id: u32) -> Self {
+    fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let mut out = Vec::new();
-        let mut iter = EventCommandIter::new(data, 0);
+        let base = ctx.base();
+        let mut iter = EventCommandIter::new(data, base);
         while let Some(cmd) = iter.next(ctx) {
+            if !ctx.take_struct_bytes(size_of::<EventCommand>() as u64) {
+                let offset = base.wrapping_add((data.len() - iter.tail().len()) as u32);
+                ctx.report(owner, id, offset, DiagKind::EntryBudgetExhausted);
+                return Self(out);
+            }
             out.push(EventCommand {
                 code: cmd.code,
                 indent: cmd.indent,
                 string: DbStr::from_bytes(cmd.string),
                 parameters: cmd.params().collect(),
             });
+        }
+        let tail = iter.tail();
+        if !tail.is_empty() {
+            let offset = base.wrapping_add((data.len() - tail.len()) as u32);
+            ctx.report(owner, id, offset, DiagKind::TrailingBytes);
         }
         Self(out)
     }
@@ -365,7 +381,7 @@ pub struct MoveCommand<'a> {
 
 impl MoveCommand<'_> {
     /// How many integer operands this command's code carries.
-    const fn int_count(&self) -> usize {
+    pub(crate) const fn int_count(&self) -> usize {
         match self.code {
             move_code::SWITCH_ON | move_code::SWITCH_OFF | move_code::CHANGE_GRAPHIC => 1,
             move_code::PLAY_SOUND_EFFECT => 3,
@@ -374,7 +390,7 @@ impl MoveCommand<'_> {
     }
 
     /// Whether this command's code carries a string operand.
-    const fn has_string(&self) -> bool {
+    pub(crate) const fn has_string(&self) -> bool {
         matches!(self.code, move_code::CHANGE_GRAPHIC | move_code::PLAY_SOUND_EFFECT)
     }
 
@@ -426,10 +442,15 @@ impl<'a> LcfField<'a> for MoveCommandList<'a> {
         Self(Vec::new())
     }
 
-    fn read(data: &'a [u8], ctx: &mut Ctx<'_>, _owner: &'static str, _id: u32) -> Self {
+    fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let mut out = Vec::new();
-        let mut iter = MoveCommandIter::new(data, 0);
+        let base = ctx.base();
+        let mut iter = MoveCommandIter::new(data, base);
         while let Some(cmd) = iter.next(ctx) {
+            if !ctx.take_struct_bytes(size_of::<MoveCommand>() as u64) {
+                ctx.report(owner, id, base, DiagKind::EntryBudgetExhausted);
+                break;
+            }
             out.push(MoveCommand {
                 code: cmd.code,
                 string: DbStr::from_bytes(cmd.string),
@@ -482,7 +503,7 @@ impl<'a> core::ops::Deref for StrList<'a> {
 }
 
 /// The sentinel base a gap marker is subtracted from.
-const GAP_BASE: u64 = 0x8_0000_0000;
+pub const GAP_BASE: u64 = 0x8_0000_0000;
 
 impl<'a> LcfField<'a> for StrList<'a> {
     #[inline]
@@ -492,13 +513,17 @@ impl<'a> LcfField<'a> for StrList<'a> {
 
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let mut out: Vec<DbStr<'a>> = Vec::new();
-        let mut cur = Cursor::new(data);
+        let mut cur = Cursor::with_base(data, ctx.base());
 
         while !cur.is_empty() {
+            let marker_offset = cur.offset();
             let Some(marker) = cur.varint64() else {
-                ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
+                ctx.report(owner, id, marker_offset, DiagKind::ShortChunk);
                 break;
             };
+            if marker.overflow {
+                ctx.report(owner, id, marker_offset, DiagKind::BadVarint);
+            }
 
             if marker.value > u64::from(u32::MAX) {
                 // A gap: extend with empty entries rather than storing them. The run's length is not compared

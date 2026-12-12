@@ -1,10 +1,18 @@
 //! Tests for `rm2k::field` - the `LcfField` codec impls for primitives, `DbStr`, `BitArray` and
 //! `Packed`.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
+)]
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "Ownership keeps the call site simple and does not require an extra copy."
+)]
 use rm2k::{
     BitArray, Ctx, DbStr, Engine, LcfField, LcfStruct, NullSink, Packed,
     diag::{DiagKind, DiagSink, Diagnostic, SliceSink, StrictSink},
-    field::{List, UnindexedList},
+    field::{List, PackedPrim, UnindexedList},
     rpg::{Learning, SaveEasyRpgText},
 };
 
@@ -33,6 +41,7 @@ fn dbstr_borrows_the_input_verbatim() {
     let mut sink = NullSink;
     let s = <DbStr as LcfField>::read(&buf, &mut ctx(&mut sink), "T", 1);
     assert_eq!(s.as_bytes(), &buf);
+    assert_eq!(s.as_bytes().as_ptr(), buf.as_ptr(), "borrowed, not copied");
     assert!(s.as_utf8().is_none(), "Shift-JIS must not be mistaken for UTF-8");
     assert_eq!(s.lcf_size(Engine::R2K), 4);
 }
@@ -55,15 +64,20 @@ fn packed_array_derives_count_from_chunk_length() {
     assert_eq!(a.lcf_size(Engine::R2K), 6);
 }
 
-#[test]
-fn packed_array_round_trips() {
-    let a = Packed(vec![1i32, -2, 3]);
+fn assert_packed_round_trips<T: PackedPrim + PartialEq + core::fmt::Debug>(values: Vec<T>) {
+    let a = Packed(values);
     let mut out = Vec::new();
     a.write(&mut out, Engine::R2K).unwrap();
     assert_eq!(out.len() as u32, a.lcf_size(Engine::R2K));
     let mut sink = NullSink;
-    let b = <Packed<i32> as LcfField>::read(&out, &mut ctx(&mut sink), "T", 1);
+    let b = <Packed<T> as LcfField>::read(&out, &mut ctx(&mut sink), "T", 1);
     assert_eq!(a, b);
+}
+
+#[test]
+fn packed_array_round_trips() {
+    assert_packed_round_trips(vec![1i32, -2, 3]);
+    assert_packed_round_trips(vec![0xDEAD_BEEFu32, 1]);
 }
 
 #[test]
@@ -120,28 +134,25 @@ fn every_scalar_defaults_to_zero() {
     assert_eq!(<i8 as LcfField>::field_default(Engine::R2K), 0);
 }
 
-#[test]
-fn a_short_fixed_width_field_keeps_its_default_and_reports() {
+fn assert_short_field_keeps_its_default_and_reports<T>(data: &[u8], expected: T)
+where
+    T: for<'a> LcfField<'a> + PartialEq + core::fmt::Debug,
+{
     let mut slots = [Diagnostic::EMPTY; 2];
     let mut sink = SliceSink::new(&mut slots);
     let value = {
         let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-        <u32 as LcfField>::read(&[1, 2], &mut ctx, "T", 1)
+        <T as LcfField<'_>>::read(data, &mut ctx, "T", 1)
     };
-    assert_eq!(value, 0);
+    assert_eq!(value, expected);
     assert_eq!(sink.as_slice()[0].kind, DiagKind::ShortChunk);
 }
 
 #[test]
-fn a_missing_byte_field_keeps_its_default_and_reports() {
-    let mut slots = [Diagnostic::EMPTY; 2];
-    let mut sink = SliceSink::new(&mut slots);
-    let value = {
-        let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-        <u8 as LcfField>::read(&[], &mut ctx, "T", 1)
-    };
-    assert_eq!(value, 0);
-    assert_eq!(sink.as_slice()[0].kind, DiagKind::ShortChunk);
+fn a_short_fixed_width_field_keeps_its_default_and_reports() {
+    // Two bytes for a four-byte field, then no byte at all for a one-byte field.
+    assert_short_field_keeps_its_default_and_reports(&[1, 2], 0u32);
+    assert_short_field_keeps_its_default_and_reports(&[], 0u8);
 }
 
 #[test]
@@ -173,16 +184,6 @@ fn packed_arrays_deref_and_count_their_elements() {
     let packed = Packed(vec![1i16, 2, 3]);
     assert_eq!(packed.len(), 3);
     assert_eq!(packed.element_count(), 3);
-}
-
-#[test]
-fn a_u32_array_round_trips() {
-    let a = Packed(vec![0xDEAD_BEEFu32, 1]);
-    let mut out = Vec::new();
-    a.write(&mut out, Engine::R2K).unwrap();
-    let mut sink = NullSink;
-    let b = <Packed<u32> as LcfField>::read(&out, &mut ctx(&mut sink), "T", 1);
-    assert_eq!(a, b);
 }
 
 #[test]
@@ -240,7 +241,7 @@ fn a_strict_load_stops_an_unindexed_list_at_the_first_problem() {
         <UnindexedList<SaveEasyRpgText<'_>> as LcfField>::read(&buf, &mut ctx, "T", 1)
     };
     assert_eq!(list.len(), 1);
-    assert!(sink.first().is_some());
+    assert!(sink.latched().is_some());
 }
 
 #[test]
@@ -253,4 +254,18 @@ fn a_fixed_width_field_with_spare_bytes_reports_them() {
     };
     assert_eq!(value, 1);
     assert_eq!(sink.as_slice()[0].kind, DiagKind::TrailingBytes);
+}
+
+#[test]
+fn read_stream_returns_defaults_immediately_when_already_aborted() {
+    let buf = [0x01u8, 0x01, b'a', 0x00];
+    let mut sink = StrictSink::new();
+    let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+    ctx.report("Test", 0, 0, DiagKind::BadMagic);
+    assert!(ctx.should_abort());
+
+    let mut chunks = rm2k::ChunkIter::new(&buf, 0);
+    let text = SaveEasyRpgText::read_stream(&mut chunks, &mut ctx);
+    assert_eq!(text, SaveEasyRpgText::defaults(Engine::R2K));
+    assert_eq!(chunks.into_cursor().remaining(), &buf);
 }

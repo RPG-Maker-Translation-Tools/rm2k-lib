@@ -1,5 +1,7 @@
 # C API examples
 
+Start with [`basic.c`](basic.c). See the [C17 build and run commands](../README.md#getting-started).
+
 ## `to_json.c`
 
 Dumps a database's named lists (actors, skills, items, ...) as JSON with [yyjson](https://github.com/ibireme/yyjson) (vendored in `yyjson/`, MIT licensed), using the owned-handle layer only (`Rm2kDatabase` and the list accessors). It is not a dump of every field: the C API has no accessor per field, only the id/name pairs of the twelve named lists.
@@ -15,12 +17,12 @@ cargo cinstall --release --no-default-features --prefix="$PWD/target/capi-instal
 
 ```bash
 # Linux/macOS
-clang -std=c11 -I target/capi-install/include examples/to_json.c examples/yyjson/yyjson.c \
+clang -std=c17 -I target/capi-install/include examples/to_json.c examples/yyjson/yyjson.c \
     -o to_json target/capi-install/lib/librm2k.a -lpthread -ldl -lm
 ./to_json "/path/to/game/RPG_RT.ldb" out.json
 
 # Windows
-clang -std=c11 -I target/capi-install/include examples/to_json.c examples/yyjson/yyjson.c \
+clang -std=c17 -I target/capi-install/include examples/to_json.c examples/yyjson/yyjson.c \
     -o to_json.exe target/capi-install/lib/rm2k.lib -lws2_32 -luserenv -lntdll -lbcrypt
 ./to_json.exe "C:/path/to/game/RPG_RT.ldb" out.json
 ```

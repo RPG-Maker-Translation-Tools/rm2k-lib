@@ -33,7 +33,7 @@ pub struct SliceSink<'a> {
 impl<'a> SliceSink<'a> {
     /// Wrap a buffer.
     #[must_use]
-    pub fn new(buf: &'a mut [u8]) -> Self {
+    pub const fn new(buf: &'a mut [u8]) -> Self {
         Self { buf, len: 0 }
     }
 
@@ -127,6 +127,9 @@ impl Sink for alloc::vec::Vec<u8> {
 }
 
 /// Adapts any [`std::io::Write`] into a [`Sink`].
+///
+/// Saving makes many tiny writes, so wrap a file or socket in a
+/// [`BufWriter`](std::io::BufWriter) and `flush` it afterwards.
 #[cfg(feature = "std")]
 #[derive(Debug)]
 pub struct IoSink<W>(pub W);

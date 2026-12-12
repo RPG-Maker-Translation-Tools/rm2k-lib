@@ -1,8 +1,7 @@
-//! A loaded value serializes straight to a `JsValue` within the same call, so the borrow never
-//! outlives it. `serde_wasm_bindgen::from_value` never hands out borrowed data (a `JsValue` has no
-//! linear-memory slice to borrow), so every `DbStr` becomes owned bytes. Unlike the C API, this
-//! crate needs no `IntoOwned`/handle machinery.
-#![warn(clippy::all, clippy::pedantic, clippy::nursery)]
+//! Loaded values are independent JavaScript objects.
+
+// `wasm_bindgen`'s conversion of `Engine` from a JS number compares `f64`s, and no allow on the enum reaches it.
+#![allow(clippy::float_cmp)]
 
 use rm2k::Diagnostic;
 use wasm_bindgen::prelude::*;
@@ -81,126 +80,87 @@ pub fn engine_from_ldb_id(ldb_id: i32) -> Engine {
     rm2k::Engine::from_ldb_id(ldb_id).into()
 }
 
-/// Loads an `RPG_RT.ldb` database from its bytes. Recoverable problems are returned in `diagnostics`.
-///
-/// # Errors
-///
-/// Fails when `bytes` is too short to hold the file's header.
-#[wasm_bindgen(js_name = loadDatabase)]
-pub fn load_database(bytes: &[u8]) -> Result<LoadResult, JsError> {
-    let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    let loaded = rm2k::file::load_database_with(bytes, &mut diagnostics).map_err(to_js_error)?;
-    let value = serde_wasm_bindgen::to_value(&loaded.value).map_err(to_js_error)?;
-    Ok(LoadResult {
-        value,
-        header: loaded.header.to_vec(),
-        diagnostics: diagnostics_to_js(diagnostics)?,
-    })
+/// Generate a load/save export pair for one format.
+macro_rules! format_exports {
+    (
+        $(#[$load_meta:meta])* $load:ident / $load_with:ident as $load_js:ident,
+        $(#[$save_meta:meta])* $save:ident as $save_js:ident,
+        $ty:ident
+    ) => {
+        $(#[$load_meta])*
+        ///
+        /// Recoverable problems are returned in `diagnostics`.
+        ///
+        /// # Errors
+        ///
+        /// Fails when `bytes` is too short to hold the file's header.
+        #[wasm_bindgen(js_name = $load_js)]
+        pub fn $load(bytes: &[u8]) -> Result<LoadResult, JsError> {
+            let mut diagnostics: Vec<Diagnostic> = Vec::new();
+            let loaded = rm2k::file::$load_with(bytes, &mut diagnostics).map_err(to_js_error)?;
+            let value = serde_wasm_bindgen::to_value(&loaded.value).map_err(to_js_error)?;
+            Ok(LoadResult {
+                value,
+                header: loaded.header.to_vec(),
+                diagnostics: diagnostics_to_js(diagnostics)?,
+            })
+        }
+
+        $(#[$save_meta])*
+        ///
+        /// # Errors
+        ///
+        /// Fails when `value` does not deserialize.
+        #[wasm_bindgen(js_name = $save_js)]
+        pub fn $save(value: JsValue, engine: Engine, preserve_header: bool, header: &[u8]) -> Result<Vec<u8>, JsError> {
+            let value: rm2k::rpg::$ty<'static> = serde_wasm_bindgen::from_value(value).map_err(to_js_error)?;
+            let opt = rm2k::SaveOpt { preserve_header };
+            Ok(rm2k::file::to_vec(|out| {
+                rm2k::file::$save(&value, out, engine.into(), opt, header)
+            }))
+        }
+    };
 }
 
-/// Writes a database value, as `loadDatabase` returns it, back to bytes.
-///
-/// # Errors
-///
-/// Fails when `value` does not deserialize into a database.
-#[wasm_bindgen(js_name = saveDatabase)]
-pub fn save_database(value: JsValue, engine: Engine, preserve_header: bool, header: &[u8]) -> Result<Vec<u8>, JsError> {
-    let value: rm2k::rpg::Database<'static> = serde_wasm_bindgen::from_value(value).map_err(to_js_error)?;
-    let opt = rm2k::SaveOpt { preserve_header };
-    Ok(rm2k::file::to_vec(|out| {
-        rm2k::file::save_database(&value, out, engine.into(), opt, header)
-    }))
+format_exports! {
+    /// Loads an `RPG_RT.ldb` database from its bytes.
+    load_database / load_database_with as loadDatabase,
+    /// Writes a database value, as `loadDatabase` returns it, back to bytes.
+    save_database as saveDatabase,
+    Database
 }
 
-/// Loads a `MapNNNN.lmu` map from its bytes. Recoverable problems are returned in `diagnostics`.
-///
-/// # Errors
-///
-/// Fails when `bytes` is too short to hold the file's header.
-#[wasm_bindgen(js_name = loadMap)]
-pub fn load_map(bytes: &[u8]) -> Result<LoadResult, JsError> {
-    let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    let loaded = rm2k::file::load_map_with(bytes, &mut diagnostics).map_err(to_js_error)?;
-    let value = serde_wasm_bindgen::to_value(&loaded.value).map_err(to_js_error)?;
-    Ok(LoadResult {
-        value,
-        header: loaded.header.to_vec(),
-        diagnostics: diagnostics_to_js(diagnostics)?,
-    })
+format_exports! {
+    /// Loads a `MapNNNN.lmu` map from its bytes.
+    load_map / load_map_with as loadMap,
+    /// Writes a map value, as `loadMap` returns it, back to bytes.
+    save_map as saveMap,
+    Map
 }
 
-/// Writes a map value, as `loadMap` returns it, back to bytes.
-///
-/// # Errors
-///
-/// Fails when `value` does not deserialize into a map.
-#[wasm_bindgen(js_name = saveMap)]
-pub fn save_map(value: JsValue, engine: Engine, preserve_header: bool, header: &[u8]) -> Result<Vec<u8>, JsError> {
-    let value: rm2k::rpg::Map<'static> = serde_wasm_bindgen::from_value(value).map_err(to_js_error)?;
-    let opt = rm2k::SaveOpt { preserve_header };
-    Ok(rm2k::file::to_vec(|out| {
-        rm2k::file::save_map(&value, out, engine.into(), opt, header)
-    }))
+format_exports! {
+    /// Loads an `LSD` save from its bytes.
+    load_save / load_save_with as loadSave,
+    /// Writes a save value, as `loadSave` returns it, back to bytes.
+    save_save as saveSave,
+    Save
 }
 
-/// Loads an `LSD` save from its bytes. Recoverable problems are returned in `diagnostics`.
-///
-/// # Errors
-///
-/// Fails when `bytes` is too short to hold the file's header.
-#[wasm_bindgen(js_name = loadSave)]
-pub fn load_save(bytes: &[u8]) -> Result<LoadResult, JsError> {
-    let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    let loaded = rm2k::file::load_save_with(bytes, &mut diagnostics).map_err(to_js_error)?;
-    let value = serde_wasm_bindgen::to_value(&loaded.value).map_err(to_js_error)?;
-    Ok(LoadResult {
-        value,
-        header: loaded.header.to_vec(),
-        diagnostics: diagnostics_to_js(diagnostics)?,
-    })
+format_exports! {
+    /// Loads an `LMT` map tree from its bytes.
+    load_tree_map / load_tree_map_with as loadTreeMap,
+    /// Writes a map tree value, as `loadTreeMap` returns it, back to bytes.
+    save_tree_map as saveTreeMap,
+    TreeMap
 }
 
-/// Writes a save value, as `loadSave` returns it, back to bytes.
-///
-/// # Errors
-///
-/// Fails when `value` does not deserialize into a save.
-#[wasm_bindgen(js_name = saveSave)]
-pub fn save_save(value: JsValue, engine: Engine, preserve_header: bool, header: &[u8]) -> Result<Vec<u8>, JsError> {
-    let value: rm2k::rpg::Save<'static> = serde_wasm_bindgen::from_value(value).map_err(to_js_error)?;
-    let opt = rm2k::SaveOpt { preserve_header };
-    Ok(rm2k::file::to_vec(|out| {
-        rm2k::file::save_save(&value, out, engine.into(), opt, header)
-    }))
-}
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{Engine, engine_from_ldb_id};
 
-/// Loads an `LMT` map tree from its bytes. Recoverable problems are returned in `diagnostics`.
-///
-/// # Errors
-///
-/// Fails when `bytes` is too short to hold the file's header.
-#[wasm_bindgen(js_name = loadTreeMap)]
-pub fn load_tree_map(bytes: &[u8]) -> Result<LoadResult, JsError> {
-    let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    let loaded = rm2k::file::load_tree_map_with(bytes, &mut diagnostics).map_err(to_js_error)?;
-    let value = serde_wasm_bindgen::to_value(&loaded.value).map_err(to_js_error)?;
-    Ok(LoadResult {
-        value,
-        header: loaded.header.to_vec(),
-        diagnostics: diagnostics_to_js(diagnostics)?,
-    })
-}
-
-/// Writes a map tree value, as `loadTreeMap` returns it, back to bytes.
-///
-/// # Errors
-///
-/// Fails when `value` does not deserialize into a map tree.
-#[wasm_bindgen(js_name = saveTreeMap)]
-pub fn save_tree_map(value: JsValue, engine: Engine, preserve_header: bool, header: &[u8]) -> Result<Vec<u8>, JsError> {
-    let value: rm2k::rpg::TreeMap<'static> = serde_wasm_bindgen::from_value(value).map_err(to_js_error)?;
-    let opt = rm2k::SaveOpt { preserve_header };
-    Ok(rm2k::file::to_vec(|out| {
-        rm2k::file::save_tree_map(&value, out, engine.into(), opt, header)
-    }))
+    #[test]
+    fn maps_ldb_ids_to_binding_engines() {
+        assert!(matches!(engine_from_ldb_id(2003), Engine::R2K3));
+        assert!(matches!(engine_from_ldb_id(0), Engine::R2K));
+    }
 }

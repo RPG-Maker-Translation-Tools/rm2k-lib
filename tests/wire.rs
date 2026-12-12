@@ -1,11 +1,14 @@
-//! Tests for the wire codec (`rm2k::wire`) - compressed integers and little-endian primitives.
+//! Tests for the wire codec (`rm2k::wire`) - compressed integers.
 //!
 //! Lives here rather than inline in `src/wire.rs` because every item under test is `pub`, so
 //! there is nothing a black-box test needs that an external crate cannot already reach.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
+)]
 use rm2k::wire::{
-    MAX_VARINT_LEN, MAX_VARINT64_LEN, decode_varint, decode_varint64, encode_varint, encode_varint64, read_f64_le,
-    read_i16_le, read_i32_le, read_u32_le, varint_len,
+    MAX_VARINT_LEN, MAX_VARINT64_LEN, decode_varint, decode_varint64, encode_varint, encode_varint64, varint_len,
 };
 
 #[test]
@@ -97,15 +100,22 @@ fn varint64_round_trips() {
 }
 
 #[test]
-fn primitives_are_little_endian() {
-    assert_eq!(read_i16_le(&[0x01, 0x02]), Some(0x0201));
-    assert_eq!(read_u32_le(&[0x01, 0x02, 0x03, 0x04]), Some(0x0403_0201));
-    assert_eq!(read_i16_le(&[0x01]), None);
-    assert_eq!(read_f64_le(&1.5f64.to_le_bytes()), Some(1.5));
-}
+fn varint64_over_ten_bytes_yields_zero_but_still_consumes() {
+    // Eleven continuation bytes then a terminator: consumed in full, value discarded.
+    let mut bytes = [0x81u8; 12];
+    bytes[11] = 0x00;
+    let v = decode_varint64(&bytes).unwrap();
+    assert_eq!((v.value, v.consumed, v.overflow), (0, 12, true));
 
-#[test]
-fn read_i32_le_takes_four_bytes_or_nothing() {
-    assert_eq!(read_i32_le(&[0xFF, 0xFF, 0xFF, 0xFF]), Some(-1));
-    assert_eq!(read_i32_le(&[1, 0, 0]), None);
+    // The longest legal encoding (ten bytes) is still exact: 1 << 63.
+    let mut ten = [0x80u8; 10];
+    ten[0] = 0x81;
+    ten[9] = 0x00;
+    let v = decode_varint64(&ten).unwrap();
+    assert_eq!((v.value, v.consumed, v.overflow), (1 << 63, 10, false));
+
+    // The encoder writes the same ten bytes.
+    let mut out = [0u8; 10];
+    assert_eq!(rm2k::wire::encode_varint64(1 << 63, &mut out), 10);
+    assert_eq!(out, ten);
 }

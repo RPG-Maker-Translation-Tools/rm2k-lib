@@ -172,8 +172,8 @@ pub trait LcfField<'a>: Sized {
     /// The value this field holds when its chunk is absent and the schema gives no explicit
     /// default.
     ///
-    /// Engine-dependent (nested defaults are, and the writer elides fields equal to their default),
-    /// so getting it wrong changes the emitted bytes, not just the observed value.
+    /// The writer elides fields equal to their default, so getting it wrong changes the emitted
+    /// bytes, not just the observed value.
     fn field_default(engine: Engine) -> Self;
 
     /// Encoded length in bytes, which the two-pass writer emits as the chunk's length prefix.
@@ -182,6 +182,8 @@ pub trait LcfField<'a>: Sized {
     /// Whether `self` differs from `other` in its written form; the writer elides a field equal to
     /// its default. Plain `!=`, except floats compare by bits: `-0.0 == 0.0`, so `!=` would drop a
     /// stored `-0.0` and break the round trip.
+    // shortcut: nested structs inherit this default `PartialEq` comparison, so a `-0.0` inside a
+    // nested struct (such as `SaveTitle::timestamp`) is treated as equal to `0.0` and elided.
     #[inline]
     fn lcf_differs(&self, other: &Self) -> bool
     where
@@ -199,6 +201,12 @@ pub trait LcfField<'a>: Sized {
         0
     }
 
+    /// Heap bytes this value owns itself, which is what a schema default costs each list element.
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
     /// Append the encoded payload.
     ///
     /// # Errors
@@ -207,9 +215,9 @@ pub trait LcfField<'a>: Sized {
     fn write<S: Sink>(&self, sink: &mut S, engine: Engine) -> Result<(), S::Error>;
 }
 
-/// Report that a payload had bytes the field did not consume.
+/// Report that bytes were left after a field, list or file root.
 #[inline]
-fn check_consumed(cur: &Cursor<'_>, ctx: &mut Ctx<'_>, owner: &'static str, id: u32) {
+pub(crate) fn check_consumed(cur: &Cursor<'_>, ctx: &mut Ctx<'_>, owner: &'static str, id: u32) {
     if !cur.is_empty() {
         ctx.report(owner, id, cur.offset(), DiagKind::TrailingBytes);
     }
@@ -223,7 +231,7 @@ impl<'a> LcfField<'a> for i32 {
 
     #[inline]
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-        let mut cur = Cursor::new(data);
+        let mut cur = Cursor::with_base(data, ctx.base());
         let value = cur.varint_lenient(ctx, owner, id);
         check_consumed(&cur, ctx, owner, id);
         value
@@ -248,7 +256,12 @@ impl<'a> LcfField<'a> for bool {
 
     #[inline]
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-        <i32 as LcfField>::read(data, ctx, owner, id) > 0
+        let value = <i32 as LcfField>::read(data, ctx, owner, id);
+        // Saved as `0` or `1`.
+        if value & !1 != 0 {
+            ctx.report(owner, id, ctx.base(), DiagKind::LossyValue);
+        }
+        value > 0
     }
 
     #[inline]
@@ -273,7 +286,7 @@ macro_rules! impl_fixed_field {
 
             #[inline]
             fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-                let mut cur = Cursor::new(data);
+                let mut cur = Cursor::with_base(data, ctx.base());
                 match cur.$read() {
                     Some(value) => {
                         check_consumed(&cur, ctx, owner, id);
@@ -316,10 +329,14 @@ impl<'a> LcfField<'a> for u8 {
 
     #[inline]
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-        match data.first() {
-            Some(&byte) => byte,
+        let mut cur = Cursor::with_base(data, ctx.base());
+        match cur.u8() {
+            Some(byte) => {
+                check_consumed(&cur, ctx, owner, id);
+                byte
+            }
             None => {
-                ctx.report(owner, id, 0, DiagKind::ShortChunk);
+                ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
                 0
             }
         }
@@ -507,7 +524,7 @@ impl<'a, T: PackedPrim> LcfField<'a> for Packed<T> {
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let count = data.len() / T::SIZE;
         if data.len() % T::SIZE != 0 {
-            ctx.report(owner, id, 0, DiagKind::RaggedArray);
+            ctx.report(owner, id, ctx.base(), DiagKind::RaggedArray);
         }
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
@@ -526,6 +543,11 @@ impl<'a, T: PackedPrim> LcfField<'a> for Packed<T> {
     #[allow(clippy::cast_possible_truncation)]
     fn element_count(&self) -> u32 {
         self.0.len() as u32
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        size_of_val(self.0.as_slice())
     }
 
     fn write<S: Sink>(&self, sink: &mut S, _engine: Engine) -> Result<(), S::Error> {
@@ -547,9 +569,16 @@ pub trait LcfStruct<'a>: Sized {
 
     /// The value every field holds before any chunk is read.
     ///
-    /// Engine-dependent because ~30 fields have different 2000 and 2003 defaults.
-    /// Replaces `StructDefault<S>::make(bool)` and `rpg::Actor::Setup(bool)`.
+    /// No schema default depends on the engine (see the [schema docs](crate::schema)); it is only
+    /// passed on to [`LcfField::field_default`]. Replaces `StructDefault<S>::make(bool)`.
     fn defaults(engine: Engine) -> Self;
+
+    /// Heap bytes [`defaults`](LcfStruct::defaults) allocates. A list charges it per element to the struct budget.
+    #[must_use]
+    #[inline]
+    fn default_heap_bytes(_engine: Engine) -> usize {
+        0
+    }
 
     /// Apply one chunk.
     ///
@@ -584,13 +613,29 @@ pub trait LcfStruct<'a>: Sized {
     /// Read a whole struct from a chunk stream.
     fn read_stream(chunks: &mut ChunkIter<'a>, ctx: &mut Ctx<'_>) -> Self {
         let mut obj = Self::defaults(ctx.engine);
+        if ctx.should_abort() {
+            return obj;
+        }
         // See `UnknownChunk::anchor`: 0 terminates a chunk stream, so it is free to mean "no
         // recognised chunk has been seen yet".
         let mut anchor = 0u32;
+        // Which field chunks have been read. Every schema id is below 256.
+        let mut seen = [0u64; 4];
+        let mut dropped_unknown = false;
         while let Some(chunk) = chunks.next(ctx, Self::NAME) {
+            ctx.set_base(chunk.offset);
             match obj.apply_chunk(chunk.id, chunk.data, ctx) {
-                Some(field_id) => anchor = field_id,
-                None => {
+                Some(field_id) => {
+                    anchor = field_id;
+                    if let Some(word) = seen.get_mut((chunk.id / 64) as usize) {
+                        let bit = 1u64 << (chunk.id % 64);
+                        if *word & bit != 0 {
+                            ctx.report(Self::NAME, chunk.id, chunk.offset, DiagKind::DuplicateChunk);
+                        }
+                        *word |= bit;
+                    }
+                }
+                None if ctx.take_struct_bytes(size_of::<UnknownChunk>() as u64) => {
                     // Still a diagnostic - the chunk is preserved, not understood.
                     ctx.report(Self::NAME, chunk.id, chunk.offset, DiagKind::UnknownChunk);
                     obj.unknown_chunks_mut().0.push(UnknownChunk {
@@ -598,6 +643,13 @@ pub trait LcfStruct<'a>: Sized {
                         id: chunk.id,
                         anchor,
                     });
+                }
+                // Dropped. Reported once per struct, so a sink cannot grow with the chunks either.
+                None => {
+                    if !dropped_unknown {
+                        ctx.report(Self::NAME, chunk.id, chunk.offset, DiagKind::EntryBudgetExhausted);
+                        dropped_unknown = true;
+                    }
                 }
             }
             if ctx.should_abort() {
@@ -616,9 +668,12 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for T {
     }
 
     #[inline]
-    fn read(data: &'a [u8], ctx: &mut Ctx<'_>, _owner: &'static str, _id: u32) -> Self {
-        let mut chunks = ChunkIter::new(data, 0);
-        T::read_stream(&mut chunks, ctx)
+    fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
+        let mut chunks = ChunkIter::new(data, ctx.base());
+        let out = T::read_stream(&mut chunks, ctx);
+        chunks.check_terminated(ctx, owner, id);
+        check_consumed(chunks.cursor(), ctx, owner, id);
+        out
     }
 
     #[inline]
@@ -643,6 +698,20 @@ pub trait LcfIndexed<'a>: LcfStruct<'a> {
     fn id(&self) -> i32;
     /// Set the element's id.
     fn set_id(&mut self, id: i32);
+}
+
+/// What one list element costs the struct budget.
+#[inline]
+fn element_cost<'a, T: LcfStruct<'a>>(engine: Engine) -> usize {
+    size_of::<T>() + T::default_heap_bytes(engine)
+}
+
+/// How many elements of `elem_size` bytes the load's struct budget still pays for.
+#[inline]
+fn affordable(ctx: &Ctx<'_>, elem_size: usize) -> usize {
+    // `elem_size` is at least one byte: every list element type holds an `unknown_chunks` vector.
+    // The quotient is at most `STRUCT_BUDGET`, which fits any `usize`.
+    (ctx.struct_bytes_left() / elem_size.max(1) as u64) as usize
 }
 
 /// A list of indexed structs: `varint(count)`, then per element `varint(id)` and a chunk stream.
@@ -673,23 +742,28 @@ impl<'a, T: LcfIndexed<'a>> List<T> {
     /// `MapInfo` list straight in the file stream, not in a length-prefixed chunk, so the caller
     /// must keep reading from the same position.
     pub fn read_inline(cur: &mut Cursor<'a>, ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-        let count = cur.varint_lenient(ctx, owner, id);
+        let count = cur.count(ctx, owner, id);
+        let cost = element_cost::<T>(ctx.engine);
 
         // The count is attacker-controlled, so it must not reach `with_capacity` unchecked. Each
         // element costs at least two bytes on the wire (an id and a terminator), which bounds how
-        // many can possibly be present.
-        let max_possible = cur.remaining_len() / 2 + 1;
-        let count = (count.max(0) as usize).min(max_possible);
-        let mut out = Vec::with_capacity(count);
+        // many can possibly be present, and the load's struct budget bounds the upfront capacity.
+        let max_possible = count.min(cur.remaining_len() / 2 + 1);
+        let mut out = Vec::with_capacity(max_possible.min(affordable(ctx, cost)));
 
-        for _ in 0..count {
+        for _ in 0..max_possible {
             if cur.is_empty() {
                 ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
+                break;
+            }
+            if !ctx.take_struct_bytes(cost as u64) {
+                ctx.report(owner, id, cur.offset(), DiagKind::EntryBudgetExhausted);
                 break;
             }
             let elem_id = cur.varint_lenient(ctx, owner, id);
             let mut chunks = ChunkIter::from_cursor(cur.clone());
             let mut elem = T::read_stream(&mut chunks, ctx);
+            chunks.check_terminated(ctx, owner, id);
             elem.set_id(elem_id);
             *cur = chunks.into_cursor();
             out.push(elem);
@@ -697,6 +771,12 @@ impl<'a, T: LcfIndexed<'a>> List<T> {
                 break;
             }
         }
+
+        // The clamp above left out declared elements that cannot be present. An early break reported itself.
+        if out.len() == max_possible && max_possible < count {
+            ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
+        }
+        out.shrink_to_fit();
 
         Self(out)
     }
@@ -710,8 +790,14 @@ impl<'a, T: LcfIndexed<'a>> LcfField<'a> for List<T> {
 
     #[inline]
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-        let mut cur = Cursor::new(data);
-        Self::read_inline(&mut cur, ctx, owner, id)
+        let mut cur = Cursor::with_base(data, ctx.base());
+        let declared = cur.clone().varint().map_or(0, |v| v.value as i32);
+        let out = Self::read_inline(&mut cur, ctx, owner, id);
+        // A list cut short has already reported why.
+        if out.len() as i64 >= i64::from(declared) {
+            check_consumed(&cur, ctx, owner, id);
+        }
+        out
     }
 
     #[inline]
@@ -773,26 +859,39 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for UnindexedList<T> {
     }
 
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-        let mut cur = Cursor::new(data);
-        let count = cur.varint_lenient(ctx, owner, id);
+        let mut cur = Cursor::with_base(data, ctx.base());
+        let count = cur.count(ctx, owner, id);
+        let cost = element_cost::<T>(ctx.engine);
 
         // The count is attacker-controlled; each element costs at least one byte (a terminator),
-        // which bounds how many can actually be present.
-        let count = (count.max(0) as usize).min(cur.remaining_len() + 1);
-        let mut out = Vec::with_capacity(count);
+        // which bounds how many can actually be present, and the load's struct budget bounds the
+        // upfront capacity.
+        let max_possible = count.min(cur.remaining_len() + 1);
+        let mut out = Vec::with_capacity(max_possible.min(affordable(ctx, cost)));
 
-        for _ in 0..count {
+        for _ in 0..max_possible {
             if cur.is_empty() {
                 ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
                 break;
             }
+            if !ctx.take_struct_bytes(cost as u64) {
+                ctx.report(owner, id, cur.offset(), DiagKind::EntryBudgetExhausted);
+                break;
+            }
             let mut chunks = ChunkIter::from_cursor(cur);
             out.push(T::read_stream(&mut chunks, ctx));
+            chunks.check_terminated(ctx, owner, id);
             cur = chunks.into_cursor();
             if ctx.should_abort() {
                 break;
             }
         }
+
+        // A list cut short has already reported why.
+        if out.len() >= count {
+            check_consumed(&cur, ctx, owner, id);
+        }
+        out.shrink_to_fit();
 
         Self(out)
     }
@@ -842,7 +941,8 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for UnindexedList<T> {
 pub struct UnknownChunk {
     /// The payload, exactly as it appeared. Never interpreted.
     pub data: Vec<u8>,
-    /// The chunk id, as read.
+    /// The chunk id, as read. Never `0`, which would end the stream; deserializing rejects it.
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::serde::nonzero_id"))]
     pub id: u32,
     /// Id of the last *recognised* field seen before this chunk, or `0` if it came before any.
     ///
@@ -852,6 +952,7 @@ pub struct UnknownChunk {
     /// known ones.
     ///
     /// `0` means "before everything": a zero id terminates a chunk stream, so it is never a field's id.
+    /// A value matching no field puts the chunk last.
     pub anchor: u32,
 }
 
@@ -873,9 +974,6 @@ impl UnknownChunks {
     }
 
     /// Whether the struct had no unrecognised chunks.
-    ///
-    /// Spelled out rather than left to `Deref` because the schema macro names it as a
-    /// `serde(skip_serializing_if)` path, which needs a real inherent method.
     #[must_use]
     #[inline]
     pub fn is_empty(&self) -> bool {
@@ -889,6 +987,55 @@ impl UnknownChunks {
         self.0.len()
     }
 
+    /// Encoded byte length of every unknown chunk, header and payload.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn total_size(&self) -> u32 {
+        self.0
+            .iter()
+            .map(|chunk| {
+                let len = chunk.data.len() as u32;
+                wire::varint_len(chunk.id) + wire::varint_len(len) + len
+            })
+            .sum()
+    }
+
+    /// Groups chunks by field slot for `O(N)` emission when there are many unknown chunks.
+    #[doc(hidden)]
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn plan_write(&self, fields: &[u32]) -> Option<UnknownWritePlan> {
+        if self.0.len() <= 64 {
+            return None;
+        }
+        let buckets = fields.len() + 2;
+        let mut counts = alloc::vec![0usize; buckets];
+        let slot_of = |anchor: u32| -> usize {
+            if anchor == 0 {
+                return 0;
+            }
+            fields
+                .iter()
+                .position(|&f| f == anchor)
+                .map_or(fields.len() + 1, |i| i + 1)
+        };
+        for chunk in &self.0 {
+            counts[slot_of(chunk.anchor)] += 1;
+        }
+        let mut offsets = alloc::vec![0usize; buckets + 1];
+        for i in 0..buckets {
+            offsets[i + 1] = offsets[i] + counts[i];
+        }
+        let mut cursor = offsets[..buckets].to_vec();
+        let mut order = alloc::vec![0u32; self.0.len()];
+        for (idx, chunk) in self.0.iter().enumerate() {
+            let slot = slot_of(chunk.anchor);
+            order[cursor[slot]] = idx as u32;
+            cursor[slot] += 1;
+        }
+        Some(UnknownWritePlan { order, offsets })
+    }
+
     /// Write back every chunk anchored to `anchor`, header and payload, in read order.
     ///
     /// Called once per field, so the empty-case early-out keeps files without unknown chunks to one
@@ -898,12 +1045,26 @@ impl UnknownChunks {
     /// # Errors
     ///
     /// Propagates the sink's error.
-    #[allow(clippy::cast_possible_truncation)]
     pub fn write_anchored<S: Sink>(&self, sink: &mut S, anchor: u32) -> Result<(), S::Error> {
+        self.write_where(sink, |at| at == anchor)
+    }
+
+    /// Write every chunk anchored to none of `fields`, which only an edited value can hold. The
+    /// struct writes them last rather than losing them.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the sink's error.
+    pub fn write_unmatched<S: Sink>(&self, sink: &mut S, fields: &[u32]) -> Result<(), S::Error> {
+        self.write_where(sink, |at| at != 0 && !fields.contains(&at))
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn write_where<S: Sink>(&self, sink: &mut S, keep: impl Fn(u32) -> bool) -> Result<(), S::Error> {
         if self.0.is_empty() {
             return Ok(());
         }
-        for chunk in self.0.iter().filter(|chunk| chunk.anchor == anchor) {
+        for chunk in self.0.iter().filter(|chunk| keep(chunk.anchor)) {
             wire::write_varint(sink, chunk.id)?;
             wire::write_varint(sink, chunk.data.len() as u32)?;
             sink.write(&chunk.data)?;
@@ -924,5 +1085,32 @@ impl core::ops::DerefMut for UnknownChunks {
     #[inline]
     fn deref_mut(&mut self) -> &mut Vec<UnknownChunk> {
         &mut self.0
+    }
+}
+
+/// Pre-bucketed chunk indices for `O(N)` `write_body` when a struct has many unknown chunks.
+#[doc(hidden)]
+pub struct UnknownWritePlan {
+    order: Vec<u32>,
+    offsets: Vec<usize>,
+}
+
+impl UnknownWritePlan {
+    /// Write every chunk assigned to `slot` in read order.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the sink's error.
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn write_slot<S: Sink>(&self, sink: &mut S, chunks: &UnknownChunks, slot: usize) -> Result<(), S::Error> {
+        let start = self.offsets[slot];
+        let end = self.offsets[slot + 1];
+        for &idx in &self.order[start..end] {
+            let chunk = &chunks.0[idx as usize];
+            wire::write_varint(sink, chunk.id)?;
+            wire::write_varint(sink, chunk.data.len() as u32)?;
+            sink.write(&chunk.data)?;
+        }
+        Ok(())
     }
 }

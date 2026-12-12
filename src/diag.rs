@@ -5,11 +5,11 @@
 //! reports what happened.
 //!
 //! Every recovery point pushes a [`Diagnostic`] into a caller-supplied [`DiagSink`]. The sink
-//! decides the policy, at zero runtime cost when you don't care:
+//! decides the policy:
 //!
 //! | Sink | Behaviour |
 //! |---|---|
-//! | [`NullSink`] | Ignore everything. Monomorphises away entirely. |
+//! | [`NullSink`] | Ignore everything. |
 //! | [`SliceSink`] | Record into a fixed buffer. The `no_std` option. |
 //! | [`StrictSink`] | Latch the first problem; the loader turns it into `Err`. |
 //! | `Vec<Diagnostic>` | Record everything. Requires `alloc`. |
@@ -24,13 +24,13 @@ pub enum DiagKind {
     /// own forward-compatibility works.
     ///
     /// The chunk is **kept** in the owning struct's
-    /// [`unknown_chunks`](crate::field::LcfStruct::unknown_chunks) and written back in place, so
+    /// `LcfStruct::unknown_chunks` and written back in place, so
     /// byte-exactness holds. Still reported, since it is not understood; [`StrictSink`] rejects
     /// such files.
     UnknownChunk,
     /// A chunk's payload was shorter than the field needed. The field keeps its default.
     ShortChunk,
-    /// A field did not consume its whole chunk payload. The remainder is dropped.
+    /// Bytes were left after a field, a list or a file's root struct. They are dropped.
     TrailingBytes,
     /// A compressed integer exceeded the 5-byte cap. Substituted with `0`, as liblcf does.
     BadVarint,
@@ -42,14 +42,35 @@ pub enum DiagKind {
     EventListCorrupt,
     /// A raw primitive array's payload length was not a whole multiple of the element size.
     RaggedArray,
-    /// A string list ran past the load's entry budget, so the rest of that list was dropped.
+    /// A list, a struct's unknown chunks or the diagnostics themselves ran past the load's budget, so the rest were
+    /// dropped.
     ///
-    /// The budget is shared by every string list in one load, so a crafted file cannot make loading
-    /// expand without limit by repeating a list. Real files stay far below it.
+    /// The budgets are shared across one load, so a crafted file cannot make loading expand without
+    /// limit by repeating a chunk. Real files stay far below them.
     EntryBudgetExhausted,
+    /// A field's chunk appeared more than once in one struct. The last one is kept.
+    DuplicateChunk,
+    /// A boolean other than `0` or `1`, or a set bit past a flag bundle's last flag. Saving does not write it back.
+    LossyValue,
 }
 
 impl DiagKind {
+    /// Every kind, in declaration order. Keep in step with [`as_str`](Self::as_str), whose
+    /// exhaustive `match` fails to compile when a kind is added.
+    pub const ALL: [Self; 11] = [
+        Self::UnknownChunk,
+        Self::ShortChunk,
+        Self::TrailingBytes,
+        Self::BadVarint,
+        Self::ChunkOverrun,
+        Self::BadMagic,
+        Self::EventListCorrupt,
+        Self::RaggedArray,
+        Self::EntryBudgetExhausted,
+        Self::DuplicateChunk,
+        Self::LossyValue,
+    ];
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -61,7 +82,9 @@ impl DiagKind {
             Self::BadMagic => "unexpected file magic",
             Self::EventListCorrupt => "event command list not terminated",
             Self::RaggedArray => "array payload not a multiple of element size",
-            Self::EntryBudgetExhausted => "string list over the load's entry budget",
+            Self::EntryBudgetExhausted => "over a load budget; the rest was dropped",
+            Self::DuplicateChunk => "chunk repeated; only the last is kept",
+            Self::LossyValue => "value is not written back as stored",
         }
     }
 }
@@ -112,23 +135,16 @@ pub trait DiagSink {
     /// Record one problem.
     fn push(&mut self, diag: Diagnostic);
 
-    /// Whether the loader should abort at the next opportunity.
-    ///
-    /// Only [`StrictSink`] ever returns `true`; the default lets the optimiser delete every
-    /// check for the other sinks.
+    /// The problem the sink stops at. Once this is `Some`, loading stops at the next opportunity and fails with
+    /// [`ReadError::Strict`](crate::error::ReadError::Strict) carrying it. Of this crate's sinks, only [`StrictSink`]
+    /// ever returns one.
     #[inline]
-    fn should_abort(&self) -> bool {
-        false
-    }
-
-    /// The latched problem, for a sink that aborts.
-    #[inline]
-    fn first(&self) -> Option<Diagnostic> {
+    fn latched(&self) -> Option<Diagnostic> {
         None
     }
 }
 
-/// Discards every diagnostic. The default, and free - it compiles to nothing.
+/// Discards every diagnostic. The default.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NullSink;
 
@@ -149,7 +165,7 @@ pub struct SliceSink<'b> {
 impl<'b> SliceSink<'b> {
     /// Wrap a buffer.
     #[must_use]
-    pub fn new(slots: &'b mut [Diagnostic]) -> Self {
+    pub const fn new(slots: &'b mut [Diagnostic]) -> Self {
         Self {
             slots,
             len: 0,
@@ -206,12 +222,7 @@ impl DiagSink for StrictSink {
     }
 
     #[inline]
-    fn should_abort(&self) -> bool {
-        self.first.is_some()
-    }
-
-    #[inline]
-    fn first(&self) -> Option<Diagnostic> {
+    fn latched(&self) -> Option<Diagnostic> {
         self.first
     }
 }

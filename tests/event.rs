@@ -1,5 +1,13 @@
 //! Tests for `rm2k::event` - zero-copy event and move-command iteration.
 
+#![allow(
+    clippy::assert_is_empty,
+    reason = "The assertion directly expresses the expected emptiness."
+)]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
+)]
 use rm2k::{
     Ctx, Engine, EventCommandIter, MoveCommandIter, NullSink,
     diag::{DiagKind, Diagnostic, SliceSink},
@@ -20,7 +28,7 @@ fn ctx(sink: &mut NullSink) -> Ctx<'_> {
 }
 
 #[test]
-fn decodes_a_command_without_allocating() {
+fn decodes_a_command() {
     let mut sink = NullSink;
     let mut c = ctx(&mut sink);
     let mut it = EventCommandIter::new(ONE_COMMAND, 0);
@@ -60,18 +68,32 @@ fn empty_list_is_just_a_terminator() {
 }
 
 #[test]
-fn truncated_command_recovers_and_reports() {
-    // Declares a 99-byte string but the payload ends.
-    let buf = [0x01, 0x00, 0x63, 0xAA];
-    let mut slots = [Diagnostic::EMPTY; 2];
-    let mut sink = SliceSink::new(&mut slots);
-    // Scoped so the context releases its borrow of `sink` before the assertion reads it.
-    {
-        let mut c = Ctx::new(Engine::R2K, &mut sink);
-        let mut it = EventCommandIter::new(&buf, 0);
-        assert!(it.next(&mut c).is_none());
+fn a_malformed_command_ends_the_list_and_reports() {
+    let cases: [(&str, &[u8]); 6] = [
+        (
+            "a declared 99-byte string whose payload ends",
+            &[0x01, 0x00, 0x63, 0xAA],
+        ),
+        ("cut after the code", &[1]),
+        ("cut after the indent", &[1, 0]),
+        ("cut after the string length", &[1, 0, 0]),
+        ("a code that never terminates", &[0x80]),
+        (
+            "a string longer than what follows",
+            &[0x01, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00],
+        ),
+    ];
+    for (case, buf) in cases {
+        let mut slots = [Diagnostic::EMPTY; 2];
+        let mut sink = SliceSink::new(&mut slots);
+        // Scoped so the context releases its borrow of `sink` before the assertion reads it.
+        {
+            let mut c = Ctx::new(Engine::R2K, &mut sink);
+            let mut it = EventCommandIter::new(buf, 0);
+            assert!(it.next(&mut c).is_none(), "{case}");
+        }
+        assert_eq!(sink.as_slice()[0].kind, DiagKind::EventListCorrupt, "{case}");
     }
-    assert_eq!(sink.as_slice()[0].kind, DiagKind::EventListCorrupt);
 }
 
 #[test]
@@ -126,30 +148,18 @@ fn a_change_graphic_move_command_reads_its_name_and_index() {
 #[test]
 fn a_truncated_move_command_keeps_what_it_read_and_reports() {
     // Missing its name entirely, then a name with no index after it.
-    for buf in [&[34u8][..], &[34, 0x01, b'g'][..]] {
+    for (buf, string) in [(&[34u8][..], &b""[..]), (&[34, 0x01, b'g'][..], &b"g"[..])] {
         let mut slots = [Diagnostic::EMPTY; 2];
         let mut sink = SliceSink::new(&mut slots);
         {
             let mut c = Ctx::new(Engine::R2K, &mut sink);
             let mut it = MoveCommandIter::new(buf, 0);
-            assert!(it.next(&mut c).is_some());
+            let cmd = it.next(&mut c).unwrap();
+            assert_eq!(cmd.code, move_code::CHANGE_GRAPHIC);
+            assert_eq!(cmd.string, string);
+            assert_eq!(cmd.parameter_a, 0);
         }
         assert_eq!(sink.as_slice()[0].kind, DiagKind::ShortChunk);
-    }
-}
-
-#[test]
-fn a_command_cut_off_before_its_parameters_recovers_and_reports() {
-    // Stops after the code, after the indent, and after the string length.
-    for buf in [&[1u8][..], &[1, 0][..], &[1, 0, 0][..]] {
-        let mut slots = [Diagnostic::EMPTY; 2];
-        let mut sink = SliceSink::new(&mut slots);
-        {
-            let mut c = Ctx::new(Engine::R2K, &mut sink);
-            let mut it = EventCommandIter::new(buf, 0);
-            assert!(it.next(&mut c).is_none());
-        }
-        assert_eq!(sink.as_slice()[0].kind, DiagKind::EventListCorrupt);
     }
 }
 
@@ -167,15 +177,104 @@ fn a_command_exposes_its_raw_parameter_bytes_and_the_list_its_tail() {
 
 #[test]
 fn a_command_cut_mid_field_resynchronises_on_the_terminator() {
-    // A code that never terminates, then a string whose declared length overruns the payload.
-    for buf in [&[0x80u8][..], &[0x01, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00][..]] {
-        let mut slots = [Diagnostic::EMPTY; 2];
-        let mut sink = SliceSink::new(&mut slots);
-        {
-            let mut c = Ctx::new(Engine::R2K, &mut sink);
-            let mut it = EventCommandIter::new(buf, 0);
-            assert!(it.next(&mut c).is_none());
-        }
-        assert_eq!(sink.as_slice()[0].kind, DiagKind::EventListCorrupt);
+    // The string claims 6 bytes but only 5 follow, the first four of them the list's terminator. The
+    // list ends there and the iterator stops after the terminator, leaving the rest as its tail.
+    let buf = [0x01, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0xAA];
+    let mut slots = [Diagnostic::EMPTY; 2];
+    let mut sink = SliceSink::new(&mut slots);
+    let mut it = EventCommandIter::new(&buf, 0);
+    {
+        let mut c = Ctx::new(Engine::R2K, &mut sink);
+        assert!(it.next(&mut c).is_none());
     }
+    assert_eq!(sink.as_slice()[0].kind, DiagKind::EventListCorrupt);
+    assert_eq!(it.tail(), &[0xAA]);
+}
+
+#[test]
+fn a_move_route_ending_inside_its_code_stops_without_a_command() {
+    let mut sink = NullSink;
+    let mut c = ctx(&mut sink);
+    assert!(MoveCommandIter::new(&[0x80], 0).next(&mut c).is_none());
+}
+
+#[test]
+fn a_sound_effect_move_command_short_of_its_integers_reports() {
+    // Name present, but only two of the three integers.
+    let buf = [35, 0x01, b's', 0x0A, 0x14];
+    let mut slots = [Diagnostic::EMPTY; 2];
+    let mut sink = SliceSink::new(&mut slots);
+    {
+        let mut c = Ctx::new(Engine::R2K, &mut sink);
+        let cmd = MoveCommandIter::new(&buf, 0).next(&mut c).unwrap();
+        assert_eq!((cmd.parameter_a, cmd.parameter_b), (10, 20));
+    }
+    assert_eq!(sink.as_slice()[0].kind, DiagKind::ShortChunk);
+}
+
+#[test]
+fn a_sound_effect_move_command_missing_its_name_reports_once_and_stops() {
+    let buf = [move_code::PLAY_SOUND_EFFECT as u8];
+    let mut slots = [Diagnostic::EMPTY; 2];
+    let mut sink = SliceSink::new(&mut slots);
+    {
+        let mut c = Ctx::new(Engine::R2K, &mut sink);
+        let mut it = MoveCommandIter::new(&buf, 0);
+        let cmd = it.next(&mut c).unwrap();
+        assert_eq!(cmd.code, move_code::PLAY_SOUND_EFFECT);
+        assert!(cmd.string.is_empty());
+        assert!(it.next(&mut c).is_none());
+    }
+    assert_eq!(sink.as_slice().len(), 1);
+    assert_eq!(sink.as_slice()[0].kind, DiagKind::ShortChunk);
+}
+
+#[test]
+fn overlong_varints_inside_event_and_move_commands_report_bad_varint() {
+    // Event command: code 1, overlong 6-byte indent, empty string, one overlong parameter, terminator.
+    let event_buf = [
+        0x01, // code 1
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x01, // overlong indent -> 0
+        0x00, // string len 0
+        0x01, // 1 parameter
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x05, // overlong param -> 0
+        0, 0, 0, 0,
+    ];
+    let mut slots = [Diagnostic::EMPTY; 4];
+    let mut sink = SliceSink::new(&mut slots);
+    {
+        let mut c = Ctx::new(Engine::R2K, &mut sink);
+        let mut it = EventCommandIter::new(&event_buf, 0);
+        let cmd = it.next(&mut c).unwrap();
+        assert_eq!(cmd.indent, 0);
+        assert_eq!(cmd.param(0), Some(0));
+        assert!(it.next(&mut c).is_none());
+    }
+    assert_eq!(sink.as_slice().len(), 2);
+    assert!(sink.as_slice().iter().all(|d| d.kind == DiagKind::BadVarint));
+
+    // Move command: `SWITCH_ON` (32) with an overlong integer operand.
+    let move_buf = [32, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+    let mut slots = [Diagnostic::EMPTY; 2];
+    let mut sink = SliceSink::new(&mut slots);
+    {
+        let mut c = Ctx::new(Engine::R2K, &mut sink);
+        let cmd = MoveCommandIter::new(&move_buf, 0).next(&mut c).unwrap();
+        assert_eq!(cmd.parameter_a, 0);
+    }
+    assert_eq!(sink.as_slice().len(), 1);
+    assert_eq!(sink.as_slice()[0].kind, DiagKind::BadVarint);
+}
+
+#[test]
+fn next_after_termination_stays_none_without_diagnostics() {
+    let mut slots = [Diagnostic::EMPTY; 2];
+    let mut sink = SliceSink::new(&mut slots);
+    {
+        let mut c = Ctx::new(Engine::R2K, &mut sink);
+        let mut it = EventCommandIter::new(&[0, 0, 0, 0], 0);
+        assert!(it.next(&mut c).is_none());
+        assert!(it.next(&mut c).is_none());
+    }
+    assert!(sink.as_slice().is_empty());
 }

@@ -950,10 +950,16 @@ lcf_struct! {
         0x18 variables: List<Variable<'a>>, persist,
         0x19 commonevents: List<CommonEvent<'a>>, persist,
         0x1A version: DatabaseVersion, db_version,
+        // `JSON.stringify` drops the `undefined` this serializes to in JS, so it may be absent.
+        #[cfg_attr(feature = "serde", serde(default))]
         0x1B commonevent_d2: EmptyBlock, persist, is2k3,
+        // `JSON.stringify` drops the `undefined` this serializes to in JS, so it may be absent.
+        #[cfg_attr(feature = "serde", serde(default))]
         0x1C commonevent_d3: EmptyBlock, persist, is2k3,
         0x1D battlecommands: BattleCommands<'a>, persist, is2k3,
         0x1E classes: List<Class<'a>>, persist, is2k3,
+        // `JSON.stringify` drops the `undefined` this serializes to in JS, so it may be absent.
+        #[cfg_attr(feature = "serde", serde(default))]
         0x1F class_d1: EmptyBlock, persist, is2k3,
         0x20 battleranimations: List<BattlerAnimation<'a>>, persist, is2k3,
         0x21 maniac_string_variables: List<StringVariable<'a>>,

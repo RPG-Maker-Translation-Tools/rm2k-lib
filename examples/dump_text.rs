@@ -1,4 +1,5 @@
-use rm2k::{Ctx, Engine, NullSink, event::CommandLists, file};
+use rm2k::{Ctx, Cursor, Engine, NullSink, event::CommandLists, file};
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// `ShowMessage` and its continuation lines - the two codes that carry displayed text.
@@ -18,7 +19,9 @@ fn escape(bytes: &[u8]) -> String {
         match byte {
             b'\\' => out.push_str("\\\\"),
             0x20..=0x7E => out.push(byte as char),
-            _ => out.push_str(&format!("\\x{byte:02x}")),
+            _ => {
+                write!(out, "\\x{byte:02x}").unwrap();
+            }
         }
     }
     out
@@ -26,17 +29,17 @@ fn escape(bytes: &[u8]) -> String {
 
 fn dump_map(path: &Path, totals: &mut (usize, usize)) {
     let Ok(bytes) = std::fs::read(path) else { return };
-    let Ok(loaded) = file::load_map(&bytes) else {
+    // The body is everything after the length-prefixed magic. No typed map is built.
+    let mut cursor = Cursor::new(&bytes);
+    if file::read_magic(&mut cursor).is_err() {
         eprintln!("could not parse {}", path.display());
         return;
-    };
-
-    // Re-derive the body span: everything after the length-prefixed magic.
-    let body = &bytes[1 + loaded.header.len()..];
+    }
+    let body = cursor.remaining();
 
     let mut sink = NullSink;
     let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-    let mut lists = CommandLists::in_map(body, 0, &mut ctx);
+    let mut lists = CommandLists::in_map(body, cursor.offset(), &mut ctx);
 
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     while let Some(list) = lists.next(&mut ctx) {

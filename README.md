@@ -6,39 +6,82 @@ Round-trip correctness is verified byte-for-byte against real RPG Maker games - 
 
 Ports:
 
-- [C API](./capi/) - C bindings, installable via `cargo-c`.
-- [WASM](./wasm/) - WebAssembly bindings.
+- [C API](capi/README.md) ([C17 example](capi/README.md#getting-started)).
+- [WASM](wasm/README.md) ([browser and Node.js examples](wasm/README.md#getting-started)).
 
 ## Installation
+
+Requires Rust 1.85 or newer.
 
 ```bash
 cargo add rm2k-lib
 ```
 
-## Feature tiers
+## Usage
 
-| Feature           | Pulls in         | Gives you                                                                                                      |
-| ----------------- | ---------------- | -------------------------------------------------------------------------------------------------------------- |
-| _(none)_          | nothing          | The wire codec, chunk framing, and allocation-free event iteration. Runs on `no_std` with no allocator at all. |
-| `alloc`           | `alloc`          | Typed structs - `Database`, `Map`, `TreeMap`, `Save` - and loading/saving them.                                |
-| `std` _(default)_ | `alloc`, `std`   | [`IoSink`](https://docs.rs/rm2k-lib/latest/rm2k/sink/struct.IoSink.html) over `std::io::Write`.                |
-| `serde`           | `alloc`, `serde` | `Serialize`/`Deserialize` on every schema struct, enum and flag bundle. See [Serde](#serde).                                               |
+### Extract messages and choices from a map
 
-## Quick example
+An RPG Maker message can span several commands. Print its first line, continuations and choice labels in page order. This example writes the original bytes so you can redirect them to a file and open it with the game's encoding.
 
 ```rust,no_run
-use rm2k::file;
+use rm2k::{Ctx, Cursor, Engine, NullSink, event::CommandLists, file};
+use std::io::{self, Write};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let bytes = std::fs::read("RPG_RT.ldb")?;
-    let loaded = file::load_database(&bytes)?;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = std::fs::read("Map0001.lmu")?;
+let mut cursor = Cursor::new(&bytes);
+file::read_magic(&mut cursor)?; // The command walker starts after the header.
+let mut sink = NullSink;
+let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+let mut lists = CommandLists::in_map(cursor.remaining(), cursor.offset(), &mut ctx);
+let mut output = io::stdout().lock();
 
-    for actor in loaded.value.actors.iter() {
-        println!("{}", actor.name.as_utf8().unwrap_or("<non-UTF-8 name>"));
+while let Some(list) = lists.next(&mut ctx) {
+    let mut commands = list.commands();
+    while let Some(command) = commands.next(&mut ctx) {
+        // Show Message, continuation line, choice option.
+        if matches!(command.code, 10110 | 20110 | 20140) && !command.string.is_empty() {
+            output.write_all(command.string)?;
+            output.write_all(b"\n")?;
+        }
     }
-    Ok(())
 }
+# Ok(())
+# }
 ```
+
+### Check a database before editing it
+
+Load the database with diagnostics and check whether saving preserves every byte. The engine determines which fields survive a save.
+
+```rust,no_run
+use rm2k::{Engine, SaveOpt, file};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = std::fs::read("RPG_RT.ldb")?;
+let mut diagnostics = Vec::new();
+let loaded = file::load_database_with(&bytes, &mut diagnostics)?;
+println!("Recovered issues: {}", diagnostics.len());
+
+let engine = Engine::from_ldb_id(loaded.value.system.ldb_id);
+let mut output = Vec::with_capacity(bytes.len());
+let options = SaveOpt { preserve_header: true };
+file::save_database(&loaded.value, &mut output, engine, options, loaded.header).unwrap();
+println!("Byte-exact round trip: {}", output == bytes);
+# Ok(())
+# }
+```
+
+For other operations, see the [Rust API reference](https://docs.rs/rm2k-lib/).
+
+## Features
+
+| Feature | Pulls in | Gives you |
+| --- | --- | --- |
+| _(none)_ | nothing | The wire codec, chunk framing, and allocation-free event iteration. Runs on `no_std` with no allocator at all. |
+| `alloc` | `alloc` | Typed structs - `Database`, `Map`, `TreeMap`, `Save` - and loading/saving them. |
+| `std` _(default)_ | `alloc`, `std` | [`IoSink`](https://docs.rs/rm2k-lib/latest/rm2k/sink/struct.IoSink.html) over `std::io::Write`. |
+| `serde` | `alloc`, `serde` | `Serialize`/`Deserialize` on every schema struct, enum and flag bundle. See [Serde](#serde). |
 
 ## Strings
 
@@ -52,22 +95,22 @@ Real files are frequently malformed and RPG Maker itself loads them anyway, so t
 
 ## Serde
 
-With the `serde` feature, the schema's structs, enums and flag bundles derive `Serialize` and `Deserialize`, so any serde format can read and write a loaded file. The [`rm2k-wasm`](./wasm/) bindings and the [`to_yaml`](examples/to_yaml.rs) example both use it. Each struct becomes an object keyed by its schema field names (`system.system_name`), each list becomes an array, and each string becomes escaped text: printable ASCII stays as-is, `\` becomes `\\`, and every other byte becomes `\xNN`. Human-readable formats (JSON, YAML, WASM's JS values) get that text; binary formats get the raw bytes. [`src/serde/mod.rs`](src/serde/mod.rs) has the full rules.
+With the `serde` feature, the schema's structs, enums and flag bundles derive `Serialize` and `Deserialize`, so any serde format can read and write a loaded file. The [`rm2k-wasm`](wasm/README.md) bindings and the [`to_yaml`](examples/to_yaml.rs) example both use it. Each struct becomes an object keyed by its schema field names (`system.system_name`), each list becomes an array, and each string becomes escaped text: printable ASCII stays as-is, `\` becomes `\\`, and every other byte becomes `\xNN`. Human-readable formats (JSON, YAML, WASM's JS values) get that text; binary formats get the raw bytes. Deserializing rejects values that could not be read back from a saved file. [`src/serde/mod.rs`](src/serde/mod.rs) has the full rules.
 
 ## Examples
 
-| Example                                                  | What it shows                                                                                                                                                                  |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [`examples/fixture_check.rs`](examples/fixture_check.rs) | Byte-exact round-trip checking against real game files on disk.                                                                                                                |
-| [`examples/dump_text.rs`](examples/dump_text.rs)         | Listing the message and choice strings in each map's event commands. The event walk borrows from the file buffer, but each map is still loaded to read its header.                                                                                                    |
-| [`examples/to_yaml.rs`](examples/to_yaml.rs)             | Converting a database to YAML with the `serde` tier (`cargo run --example to_yaml --features serde -- game.ldb`).                                                              |
-| [`capi/examples/to_json.c`](capi/examples/to_json.c)     | Converting a database's named lists to JSON from C (via [yyjson](https://github.com/ibireme/yyjson), vendored next to the example), using only the C API's owned/"alloc" tier. |
+| Example | What it shows |
+| --- | --- |
+| [`examples/fixture_check.rs`](examples/fixture_check.rs) | Byte-exact round-trip checking against real game files on disk. |
+| [`examples/dump_text.rs`](examples/dump_text.rs) | Listing the message and choice strings in each map's event commands. The event walk borrows from the file buffer; no map is loaded into typed structs. |
+| [`examples/to_yaml.rs`](examples/to_yaml.rs) | Converting a database to YAML with the `serde` tier (`cargo run --example to_yaml --features serde -- game.ldb`). |
+| [`capi/examples/to_json.c`](capi/examples/to_json.c) | Converting a database's named lists to JSON from C (via [yyjson](https://github.com/ibireme/yyjson), vendored next to the example), using only the C API's owned/"alloc" tier. |
 
-Each example has its own README with usage, output semantics, and (for the C ones) build steps: [`examples/README.md`](examples/README.md) for the Rust examples, [`capi/examples/README.md`](capi/examples/README.md) for `to_json.c`. Run a Rust example with `cargo run --release --example <name> [--features ...] -- <args>`; the C example is not wired into Cargo.
+Each example has its own README with usage, output semantics, and (for the C ones) build steps: [`examples/README.md`](examples/README.md) for the Rust examples, [`capi/examples/README.md`](capi/examples/README.md) for `to_json.c`. Run a Rust example with `cargo run --release --example <name> [--features ...] -- <args>`; the [C17 application](capi/examples/basic.c) builds separately.
 
 ## Verification
 
-[`examples/fixture_check.rs`](examples/fixture_check.rs) ([usage](examples/README.md)) loads every `.ldb`/`.lmu`/`.lmt`/`.lsd` file in a directory, writes it straight back out, and compares bytes. Run against three real, unmodified RPG Maker games (RPG Maker 2000 and 2003, 419 files across all four formats): **419/419 byte-exact, zero diagnostics**. The C API gets the same treatment independently in [`capi/tests/test_c_api.c`](capi/tests/test_c_api.c) ([build steps](capi/tests/README.md)), round-tripping a real 262 KB database through the FFI boundary byte-for-byte.
+[`examples/fixture_check.rs`](examples/fixture_check.rs) ([usage](examples/README.md)) loads every `.ldb`/`.lmu`/`.lmt`/`.lsd` file in a directory, writes it straight back out, and compares bytes. Run against three real, unmodified RPG Maker games (RPG Maker 2000 and 2003, 419 files across all four formats): **419/419 byte-exact, zero diagnostics**. The C API gets the same treatment independently in [`capi/tests/c_api.c`](capi/tests/c_api.c) ([build steps](capi/tests/README.md)), round-tripping a real 262 KB database through the FFI boundary byte-for-byte.
 
 The games in question:
 
@@ -81,7 +124,7 @@ The games in question:
 
 - **Zero-copy core tier.** Parsing borrows slices out of the input buffer; nothing is copied unless you ask for it (e.g. via [`IntoOwned::into_owned()`](https://docs.rs/rm2k-lib/latest/rm2k/owned/trait.IntoOwned.html#tymethod.into_owned)).
 - **Cleaner codebase.** No legacy C++ shit. Boilerplate enums are generated by declarative `macro_rules!` macros, not some external Python pipelines.
-- **`Setup` is opt-in, not automatic.** `RPG_RT`'s post-load fixups (resolving `-1` sentinels, padding stat curves) change the byte representation, so running them automatically on load would make a load/save cycle non-idempotent. Call [`Setup::setup`](https://docs.rs/rm2k-lib/latest/rm2k/trait.Setup.html#tymethod.setup) explicitly when you want them.
+- **`Setup` is opt-in, not automatic.** `RPG_RT`'s post-load fixups (resolving `-1` sentinels, padding stat curves) change the byte representation, so running them automatically on load would make a load/save cycle non-idempotent. Call [`Setup::setup`](https://docs.rs/rm2k-lib/latest/rm2k/setup/trait.Setup.html#tymethod.setup) explicitly when you want them.
 - **Diagnostics instead of a global error string.** Recoverable problems are reported through a `DiagSink` you provide, not a process-global mutable buffer.
 - **Round-trip fidelity does not depend on schema completeness.** Every struct keeps the chunks no field claimed and re-emits them where they were found, so a file using ids this schema has never seen still round-trips byte-for-byte. See [Leniency](#leniency).
 

@@ -7,8 +7,7 @@ use rm2k::{
         load_database, load_database_with, load_map, load_save, load_tree_map, load_tree_map_with, save_database,
         save_map, save_save, save_tree_map,
     },
-    rpg::{Database, Map, TreeMap},
-    wire,
+    rpg::{Database, Map, Save, TreeMap},
 };
 
 #[test]
@@ -17,11 +16,12 @@ fn a_database_round_trips_through_its_header() {
     let db = Database::defaults(Engine::R2K);
     save_database(&db, &mut buf, Engine::R2K, SaveOpt::default(), b"").unwrap();
 
-    assert_eq!(buf[0] as usize, wire::LDB_HEADER.len());
-    assert_eq!(&buf[1..=wire::LDB_HEADER.len()], wire::LDB_HEADER);
+    // Literal, not `wire::LDB_HEADER`: the writer's own constant would hide a typo in it.
+    assert_eq!(buf[0], 11);
+    assert_eq!(&buf[1..=11], b"LcfDataBase");
 
     let loaded = load_database(&buf).unwrap();
-    assert_eq!(loaded.header, wire::LDB_HEADER);
+    assert_eq!(loaded.header, b"LcfDataBase");
     assert_eq!(loaded.value, db);
 }
 
@@ -57,39 +57,74 @@ fn an_empty_buffer_is_an_error_not_a_panic() {
 #[test]
 fn database_and_save_omit_the_terminating_zero_but_map_does_not() {
     // liblcf's `conditional_zero_writer` quirk (`src/reader_struct_impl.h:97`).
-    let mut db_buf = Vec::new();
+    // The whole file is compared against its parts: the length-prefixed magic as a literal, the body
+    // as written by `write_body`, then a zero for a map only. A body can legitimately end in a zero,
+    // so only the full byte string says whether a terminator was appended.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
+    )]
+    fn expected(magic: &[u8], body: &[u8], zero: bool) -> Vec<u8> {
+        let mut out = vec![magic.len() as u8];
+        out.extend_from_slice(magic);
+        out.extend_from_slice(body);
+        if zero {
+            out.push(0);
+        }
+        out
+    }
+
+    let mut body = Vec::new();
+    Database::defaults(Engine::R2K)
+        .write_body(&mut body, Engine::R2K)
+        .unwrap();
+    let mut buf = Vec::new();
     save_database(
         &Database::defaults(Engine::R2K),
-        &mut db_buf,
+        &mut buf,
         Engine::R2K,
         SaveOpt::default(),
         b"",
     )
     .unwrap();
-
-    let mut map_buf = Vec::new();
-    save_map(
-        &Map::defaults(Engine::R2K),
-        &mut map_buf,
-        Engine::R2K,
-        SaveOpt::default(),
-        b"",
-    )
-    .unwrap();
-
-    // Compare lengths rather than the last byte: a body can legitimately end in a zero, so only
-    // the total says whether a terminator was appended.
-    let prefix = 1 + wire::LDB_HEADER.len() as u32;
     assert_eq!(
-        db_buf.len() as u32,
-        prefix + Database::defaults(Engine::R2K).body_size(Engine::R2K),
+        buf,
+        expected(b"LcfDataBase", &body, false),
         "Database must not append a terminator"
     );
-    let prefix = 1 + wire::LMU_HEADER.len() as u32;
+
+    let mut body = Vec::new();
+    Map::defaults(Engine::R2K).write_body(&mut body, Engine::R2K).unwrap();
+    let mut buf = Vec::new();
+    save_map(
+        &Map::defaults(Engine::R2K),
+        &mut buf,
+        Engine::R2K,
+        SaveOpt::default(),
+        b"",
+    )
+    .unwrap();
     assert_eq!(
-        map_buf.len() as u32,
-        prefix + Map::defaults(Engine::R2K).body_size(Engine::R2K) + 1,
+        buf,
+        expected(b"LcfMapUnit", &body, true),
         "Map must append a terminator"
+    );
+
+    let mut body = Vec::new();
+    Save::defaults(Engine::R2K).write_body(&mut body, Engine::R2K).unwrap();
+    let mut buf = Vec::new();
+    save_save(
+        &Save::defaults(Engine::R2K),
+        &mut buf,
+        Engine::R2K,
+        SaveOpt::default(),
+        b"",
+    )
+    .unwrap();
+    assert_eq!(
+        buf,
+        expected(b"LcfSaveData", &body, false),
+        "Save must not append a terminator"
     );
 }
 
@@ -99,7 +134,7 @@ fn a_tree_map_round_trips() {
     let mut buf = Vec::new();
     save_tree_map(&tree, &mut buf, Engine::R2K, SaveOpt::default(), b"").unwrap();
     let loaded = load_tree_map(&buf).unwrap();
-    assert_eq!(loaded.header, wire::LMT_HEADER);
+    assert_eq!(loaded.header, b"LcfMapTree");
     assert_eq!(loaded.value, tree);
 }
 
@@ -154,4 +189,47 @@ fn a_str_list_payload_of_one_empty_entry_is_stable_across_save() {
     let mut second = Vec::new();
     save_save(&reloaded.value, &mut second, Engine::R2K, opt, reloaded.header).unwrap();
     assert_eq!(first, second);
+}
+
+#[test]
+fn strict_sink_turns_problems_into_errors_across_every_loader() {
+    let bad_magic = b"\x05Bogus";
+    assert!(matches!(
+        load_database_with(bad_magic, &mut rm2k::StrictSink::new()),
+        Err(ReadError::Strict(d)) if d.kind == DiagKind::BadMagic
+    ));
+    assert!(matches!(
+        rm2k::file::load_map_with(bad_magic, &mut rm2k::StrictSink::new()),
+        Err(ReadError::Strict(d)) if d.kind == DiagKind::BadMagic
+    ));
+    assert!(matches!(
+        load_tree_map_with(bad_magic, &mut rm2k::StrictSink::new()),
+        Err(ReadError::Strict(d)) if d.kind == DiagKind::BadMagic
+    ));
+    assert!(matches!(
+        rm2k::file::load_save_with(bad_magic, &mut rm2k::StrictSink::new()),
+        Err(ReadError::Strict(d)) if d.kind == DiagKind::BadMagic
+    ));
+
+    // Valid `LcfMapTree` magic, then an overlong `maps` count so the problem happens inside the body.
+    let mut corrupt_tree = vec![10u8];
+    corrupt_tree.extend_from_slice(b"LcfMapTree");
+    corrupt_tree.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01]);
+    assert!(matches!(
+        load_tree_map_with(&corrupt_tree, &mut rm2k::StrictSink::new()),
+        Err(ReadError::Strict(d)) if d.kind == DiagKind::BadVarint
+    ));
+}
+
+#[test]
+fn preserve_header_with_empty_header_writes_default_magic() {
+    let opt = SaveOpt { preserve_header: true };
+
+    let mut db_buf = Vec::new();
+    save_database(&Database::defaults(Engine::R2K), &mut db_buf, Engine::R2K, opt, b"").unwrap();
+    assert_eq!(load_database(&db_buf).unwrap().header, b"LcfDataBase");
+
+    let mut lmt_buf = Vec::new();
+    save_tree_map(&TreeMap::defaults(Engine::R2K), &mut lmt_buf, Engine::R2K, opt, b"").unwrap();
+    assert_eq!(load_tree_map(&lmt_buf).unwrap().header, b"LcfMapTree");
 }

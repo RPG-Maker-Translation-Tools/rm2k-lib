@@ -1,9 +1,8 @@
 //! Which RPG Maker produced the file.
 //!
 //! Changes the wire format, not just metadata. Roughly 90 schema fields exist only in 2003 and are
-//! skipped when writing 2000. Other fields have per-engine defaults; the writer elides fields
-//! equal to their default, so those matter too. Flag bundles suffer most: skipping a 2003-only
-//! flag shifts every later bit.
+//! skipped when writing 2000, and a few chunks are written at their default under one engine only.
+//! Flag bundles suffer most: skipping a 2003-only flag shifts every later bit.
 
 /// The engine a file targets.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -20,8 +19,6 @@ impl Engine {
     }
 
     /// Pick between a 2000 value and a 2003 value.
-    ///
-    /// This is what the schema macro's `engine!(a, b)` default expands to.
     #[must_use]
     #[inline]
     pub const fn pick<T: Copy>(self, r2k: T, r2k3: T) -> T {

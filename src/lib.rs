@@ -1,6 +1,4 @@
 #![cfg_attr(not(test), no_std)]
-#![warn(clippy::pedantic)]
-#![warn(clippy::nursery)]
 #![allow(
     clippy::wildcard_imports,
     clippy::cast_possible_truncation,
@@ -10,8 +8,6 @@
 )]
 // The README's example needs `file`, which needs `alloc`, so the page is only attached when it can compile.
 #![cfg_attr(feature = "alloc", doc = include_str!("../README.md"))]
-
-extern crate self as rm2k;
 
 #[cfg(feature = "alloc")]
 extern crate alloc;

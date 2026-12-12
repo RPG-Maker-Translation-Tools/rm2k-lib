@@ -23,6 +23,23 @@ fn bench_database(c: &mut Criterion) {
     c.bench_function("ldb (single database)", |b| {
         b.iter(|| file::load_database(black_box(&bytes)).unwrap());
     });
+
+    let loaded = file::load_database(&bytes).unwrap();
+    let engine = rm2k::Engine::from_ldb_id(loaded.value.system.ldb_id);
+    let mut out = Vec::with_capacity(bytes.len());
+    c.bench_function("ldb (save)", |b| {
+        b.iter(|| {
+            out.clear();
+            let _ = file::save_database(
+                black_box(&loaded.value),
+                &mut out,
+                engine,
+                rm2k::SaveOpt::default(),
+                loaded.header,
+            );
+            black_box(out.len())
+        });
+    });
 }
 
 fn bench_maps(c: &mut Criterion) {

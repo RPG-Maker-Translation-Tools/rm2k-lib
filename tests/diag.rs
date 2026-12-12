@@ -2,18 +2,6 @@
 
 use rm2k::diag::{DiagKind, DiagSink, Diagnostic, NullSink, SliceSink, StrictSink};
 
-const ALL_KINDS: [DiagKind; 9] = [
-    DiagKind::UnknownChunk,
-    DiagKind::ShortChunk,
-    DiagKind::TrailingBytes,
-    DiagKind::BadVarint,
-    DiagKind::ChunkOverrun,
-    DiagKind::BadMagic,
-    DiagKind::EventListCorrupt,
-    DiagKind::RaggedArray,
-    DiagKind::EntryBudgetExhausted,
-];
-
 fn diag(offset: u32, kind: DiagKind) -> Diagnostic {
     Diagnostic {
         offset,
@@ -24,8 +12,12 @@ fn diag(offset: u32, kind: DiagKind) -> Diagnostic {
 }
 
 #[test]
+#[allow(
+    clippy::assert_is_empty,
+    reason = "The assertion directly expresses the expected emptiness."
+)]
 fn every_kind_has_distinct_text() {
-    let texts: Vec<&str> = ALL_KINDS.iter().map(|kind| kind.as_str()).collect();
+    let texts: Vec<&str> = DiagKind::ALL.iter().map(|kind| kind.as_str()).collect();
     for (i, text) in texts.iter().enumerate() {
         assert!(!text.is_empty());
         assert!(!texts[..i].contains(text), "duplicate text: {text}");
@@ -55,18 +47,16 @@ fn slice_sink_counts_what_does_not_fit() {
 fn null_sink_never_aborts_and_latches_nothing() {
     let mut sink = NullSink;
     sink.push(diag(0, DiagKind::BadMagic));
-    assert!(!sink.should_abort());
-    assert_eq!(sink.first(), None);
+    assert_eq!(sink.latched(), None);
 }
 
 #[test]
 fn strict_sink_keeps_only_the_first_problem() {
     let mut sink = StrictSink::new();
-    assert!(!sink.should_abort());
+    assert_eq!(sink.latched(), None);
     sink.push(diag(1, DiagKind::ShortChunk));
     sink.push(diag(9, DiagKind::BadVarint));
-    assert!(sink.should_abort());
-    assert_eq!(sink.first(), Some(diag(1, DiagKind::ShortChunk)));
+    assert_eq!(sink.latched(), Some(diag(1, DiagKind::ShortChunk)));
 }
 
 #[cfg(feature = "alloc")]

@@ -35,20 +35,38 @@ impl<'a> TreeMap<'a> {
         const NAME: &str = "TreeMap";
 
         let maps = List::read_inline(cur, ctx, NAME, 0);
+        if ctx.should_abort() {
+            return Self {
+                maps,
+                ..Self::defaults(ctx.engine)
+            };
+        }
 
-        let count = cur.varint_lenient(ctx, NAME, 0);
         // Each entry is at least one byte, which bounds a hostile count.
-        let count = (count.max(0) as usize).min(cur.remaining_len());
+        let count = cur.count(ctx, NAME, 0).min(cur.remaining_len());
         let mut tree_order = Vec::with_capacity(count);
         for _ in 0..count {
+            if ctx.should_abort() {
+                break;
+            }
             tree_order.push(cur.varint_lenient(ctx, NAME, 0));
         }
 
-        let active_node = cur.varint_lenient(ctx, NAME, 0);
+        let active_node = if ctx.should_abort() {
+            0
+        } else {
+            cur.varint_lenient(ctx, NAME, 0)
+        };
 
-        let mut chunks = ChunkIter::from_cursor(cur.clone());
-        let start = Start::read_stream(&mut chunks, ctx);
-        *cur = chunks.into_cursor();
+        let start = if ctx.should_abort() {
+            Start::defaults(ctx.engine)
+        } else {
+            let mut chunks = ChunkIter::from_cursor(cur.clone());
+            let start = Start::read_stream(&mut chunks, ctx);
+            chunks.check_terminated(ctx, NAME, 0);
+            *cur = chunks.into_cursor();
+            start
+        };
 
         Self {
             maps,

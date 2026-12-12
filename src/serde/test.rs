@@ -36,3 +36,11 @@ fn every_byte_round_trips() {
     let back: Vec<u8> = unescape::<serde_json::Error>(&escape(&all)).unwrap();
     assert_eq!(back, all);
 }
+
+#[test]
+fn cbor_absurd_array_size_does_not_panic() {
+    // 9-byte CBOR array header claiming u64::MAX elements.
+    let cbor = [0x9Bu8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+    let res: Result<DbStr<'_>, _> = ciborium::de::from_reader(&cbor[..]);
+    assert!(res.is_err());
+}

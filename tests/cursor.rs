@@ -92,19 +92,9 @@ fn strict_sink_latches_first_problem() {
     let mut iter = ChunkIter::new(&buf, 0);
     let _ = iter.next(&mut ctx, "T");
     assert!(ctx.should_abort());
+    // A later problem must not replace the one already latched.
+    ctx.report("T", 0, 0, DiagKind::BadMagic);
     assert_eq!(ctx.latched().unwrap().kind, DiagKind::ChunkOverrun);
-}
-
-#[test]
-fn a_reborrowed_context_reports_into_the_same_sink() {
-    let mut slots = [Diagnostic::EMPTY; 2];
-    let mut sink = SliceSink::new(&mut slots);
-    {
-        let mut ctx = Ctx::new(Engine::R2K, &mut sink);
-        let mut inner = ctx.reborrow();
-        inner.report("T", 1, 0, DiagKind::ShortChunk);
-    }
-    assert_eq!(sink.as_slice().len(), 1);
 }
 
 #[test]
@@ -199,4 +189,13 @@ fn an_overlong_list_element_id_reads_as_zero_and_is_reported() {
     };
     assert_eq!(id, 0);
     assert_eq!(sink.as_slice()[0].kind, DiagKind::BadVarint);
+}
+
+#[test]
+fn taking_an_absurd_length_fails_without_moving_the_cursor() {
+    let mut cur = Cursor::new(&[1, 2, 3]);
+    assert_eq!(cur.take(1), Some(&[1u8][..]));
+    // `pos + usize::MAX` overflows; it must be refused, not wrap around to a small slice.
+    assert_eq!(cur.take(usize::MAX), None);
+    assert_eq!(cur.remaining(), &[2, 3]);
 }

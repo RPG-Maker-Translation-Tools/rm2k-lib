@@ -34,6 +34,8 @@ fn slice_sink_exposes_its_written_prefix_by_value_and_by_reference() {
     assert!(sink.is_empty());
     sink.write(&[9, 8]).unwrap();
     assert!(!sink.is_empty());
+    // Half full, so a view of the whole buffer would show.
+    assert_eq!(sink.as_slice(), &[9, 8]);
     assert_eq!(sink.into_slice(), &[9, 8]);
 }
 
@@ -52,4 +54,33 @@ fn io_sink_forwards_every_byte_to_the_writer() {
     sink.write(b"ab").unwrap();
     sink.write(b"c").unwrap();
     assert_eq!(sink.0, b"abc");
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn io_sink_propagates_write_errors() {
+    struct FailingWriter {
+        remaining: usize,
+    }
+
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.remaining == 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+            }
+            let n = buf.len().min(self.remaining);
+            self.remaining -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let tree = rm2k::rpg::TreeMap::defaults(rm2k::Engine::R2K);
+    let mut sink = rm2k::sink::IoSink(FailingWriter { remaining: 4 });
+    let err =
+        rm2k::file::save_tree_map(&tree, &mut sink, rm2k::Engine::R2K, rm2k::SaveOpt::default(), b"").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
 }

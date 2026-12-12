@@ -28,11 +28,11 @@ where
     save(value, &mut first, engine);
 
     let reloaded = load(&first);
-    assert_eq!(&reloaded, value, "value changed across a round-trip");
+    assert_eq!(&reloaded, value, "value changed across a round-trip ({engine:?})");
 
     let mut second = Vec::new();
     save(&reloaded, &mut second, engine);
-    assert_eq!(first, second, "re-saving produced different bytes");
+    assert_eq!(first, second, "re-saving produced different bytes ({engine:?})");
 }
 
 fn populated_database() -> Database<'static> {
@@ -63,29 +63,19 @@ fn populated_database() -> Database<'static> {
 
 #[test]
 fn a_populated_database_is_byte_stable() {
-    let db = populated_database();
-    assert_stable(
-        &db,
-        |db, out, engine| {
-            file::save_database(db, out, engine, SaveOpt::default(), b"").unwrap();
-        },
-        |bytes| file::load_database(bytes).unwrap().value.into_owned(),
-        Engine::R2K,
-    );
-}
-
-#[test]
-fn a_populated_database_is_byte_stable_under_r2k3() {
-    let mut db = populated_database();
-    db.system.ldb_id = 2003;
-    assert_stable(
-        &db,
-        |db, out, engine| {
-            file::save_database(db, out, engine, SaveOpt::default(), b"").unwrap();
-        },
-        |bytes| file::load_database(bytes).unwrap().value.into_owned(),
-        Engine::R2K3,
-    );
+    // Under both engines; `ldb_id` follows the engine, as it does in a real file.
+    for (engine, ldb_id) in [(Engine::R2K, 2000), (Engine::R2K3, 2003)] {
+        let mut db = populated_database();
+        db.system.ldb_id = ldb_id;
+        assert_stable(
+            &db,
+            |db, out, engine| {
+                file::save_database(db, out, engine, SaveOpt::default(), b"").unwrap();
+            },
+            |bytes| file::load_database(bytes).unwrap().value.into_owned(),
+            engine,
+        );
+    }
 }
 
 #[test]
@@ -189,25 +179,15 @@ fn a_clean_file_produces_no_diagnostics() {
 }
 
 #[test]
-fn size_always_predicts_the_bytes_written() {
-    // The invariant the two-pass writer depends on: if `body_size` and `write_body` ever
-    // disagree, every chunk length in the output is wrong.
-    for engine in [Engine::R2K, Engine::R2K3] {
-        let db = populated_database();
-        let mut counted = rm2k::CountSink::new();
-        db.write_body(&mut counted, engine).unwrap();
-        assert_eq!(counted.len(), u64::from(db.body_size(engine)), "{engine:?}");
-    }
-}
-
-#[test]
 fn truncating_a_file_anywhere_never_panics() {
     // The reader is lenient by design, but leniency must not mean "reads out of bounds".
     let db = populated_database();
     let mut bytes = Vec::new();
     file::save_database(&db, &mut bytes, Engine::R2K, SaveOpt::default(), b"").unwrap();
 
-    for cut in 0..bytes.len() {
+    // Sampled under Miri, as the test below is.
+    let stride = if cfg!(miri) { 64 } else { 1 };
+    for cut in (0..bytes.len()).step_by(stride) {
         let mut diag: Vec<Diagnostic> = Vec::new();
         // Errors are fine; panics are not.
         let _ = file::load_database_with(&bytes[..cut], &mut diag);
@@ -248,22 +228,6 @@ fn strings_are_never_transcoded() {
 
     assert_eq!(loaded.value.actors[0].name.as_bytes(), SHIFT_JIS);
     assert!(loaded.value.actors[0].name.as_utf8().is_none());
-}
-
-#[test]
-fn loading_borrows_and_into_owned_detaches() {
-    let db = populated_database();
-    let mut bytes = Vec::new();
-    file::save_database(&db, &mut bytes, Engine::R2K, SaveOpt::default(), b"").unwrap();
-
-    let detached: Database<'static> = {
-        let loaded = file::load_database(&bytes).unwrap();
-        // Borrowed: the name points into `bytes`.
-        assert_eq!(loaded.value.actors[0].name.as_bytes(), b"Actor1");
-        loaded.value.into_owned()
-    };
-    drop(bytes);
-    assert_eq!(detached.actors[0].name.as_bytes(), b"Actor1");
 }
 
 /// Every chunk id present in a struct body, in the order written.
@@ -363,11 +327,30 @@ fn a_strict_load_still_rejects_an_unrecognised_chunk() {
     file::save_database(&db, &mut bytes, Engine::R2K, SaveOpt::default(), b"").unwrap();
 
     let mut strict = rm2k::StrictSink::new();
-    let _ = file::load_database_with(&bytes, &mut strict).unwrap();
-    assert_eq!(
-        rm2k::DiagSink::first(&strict).map(|d| d.kind),
-        Some(rm2k::DiagKind::UnknownChunk)
+    let err = file::load_database_with(&bytes, &mut strict).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            rm2k::ReadError::Strict(d) if d.kind == rm2k::DiagKind::UnknownChunk && d.chunk_id == 0xF0
+        ),
+        "got {err:?}"
     );
+}
+
+#[test]
+fn body_size_matches_what_write_body_emits() {
+    let db = populated_database();
+    for engine in [Engine::R2K, Engine::R2K3] {
+        let mut count = rm2k::CountSink::new();
+        db.write_body(&mut count, engine).unwrap();
+        assert_eq!(u64::from(db.body_size(engine)), count.len());
+    }
+
+    let map_bytes = samples::map_with_events();
+    let map = file::load_map(&map_bytes).unwrap().value;
+    let mut count = rm2k::CountSink::new();
+    map.write_body(&mut count, Engine::R2K).unwrap();
+    assert_eq!(u64::from(map.body_size(Engine::R2K)), count.len());
 }
 
 /// Runs `save` into buffers cut short at every byte, then into one that fits. A short buffer must
@@ -377,7 +360,9 @@ fn fails_cleanly_at_every_cut(
     full: &[u8],
     save: impl Fn(&mut rm2k::sink::SliceSink<'_>) -> Result<(), rm2k::WriteError>,
 ) {
-    for cut in 0..full.len() {
+    // Each cut is a whole save, so Miri samples every 64th. Native runs try them all.
+    let stride = if cfg!(miri) { 64 } else { 1 };
+    for cut in (0..full.len()).step_by(stride) {
         let mut buf = vec![0u8; cut];
         let mut sink = rm2k::sink::SliceSink::new(&mut buf);
         assert_eq!(

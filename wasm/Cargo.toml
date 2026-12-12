@@ -3,12 +3,12 @@ name = "rm2k-wasm"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
-rust-version = "1.81.0"
+rust-version.workspace = true
 description.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation = "https://github.com/RPG-Maker-Translation-Tools/rm2k-lib/tree/master/wasm"
+documentation = "https://github.com/RPG-Maker-Translation-Tools/rm2k-lib/tree/main/wasm"
 keywords = ["rpgmaker", "lcf", "rpg2000", "wasm", "parser"]
 publish = false
 
@@ -28,17 +28,19 @@ wasm-opt = [
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-doctest = false
 
 [dependencies]
 rm2k = { package = "rm2k-lib", path = "..", default-features = false, features = [
     "alloc",
     "serde",
 ] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde-wasm-bindgen = "0.6.5"
-wasm-bindgen = "0.2.129"
+wasm-bindgen = "0.2.130"
 
 [dev-dependencies]
-js-sys = "0.3.106"
-wasm-bindgen-test = "0.3.79"
+js-sys = "0.3.107"
+wasm-bindgen-test = "0.3.80"
+
+[lints]
+workspace = true

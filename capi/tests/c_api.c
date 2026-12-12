@@ -1,4 +1,4 @@
-#include "rm2k.h"
+#include <rm2k/rm2k.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +11,9 @@ static int checks = 0;
  * std build ignores it. malloc's alignment covers every align the library asks for.
  */
 static uint8_t* test_alloc(size_t size, size_t align) {
-    if (align > 16) return NULL;
+    if (align > 16) {
+        return NULL;
+    }
     return malloc(size ? size : 1);
 }
 
@@ -31,23 +33,24 @@ static void test_free(uint8_t* ptr, size_t size, size_t align) {
     } while (0)
 
 static uint8_t* read_file(const char* path, size_t* out_len) {
-    FILE* f = fopen(path, "rb");
-    if (!f)
+    FILE* file = fopen(path, "rb");
+    if (!file) {
         return NULL;
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    }
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
     if (size < 0) {
-        fclose(f);
+        fclose(file);
         return NULL;
     }
     uint8_t* buf = malloc((size_t)size ? (size_t)size : 1);
     if (!buf) {
-        fclose(f);
+        fclose(file);
         return NULL;
     }
-    size_t got = fread(buf, 1, (size_t)size, f);
-    fclose(f);
+    size_t got = fread(buf, 1, (size_t)size, file);
+    fclose(file);
     *out_len = got;
     return buf;
 }
@@ -72,6 +75,20 @@ static void test_null_arguments_are_rejected(void) {
 
     CHECK(rm2k_diagnostics_count(NULL) == 0);
     CHECK(!rm2k_diagnostics_get(NULL, 0, NULL));
+
+    /* An empty body (`NULL` with `len == 0`, as `Rm2kBytes` spells an empty run) is valid and empty;
+     * `NULL` with a non-zero length is still rejected. */
+    Rm2kChunkIter iter;
+    Rm2kChunk chunk;
+    CHECK(rm2k_chunk_iter_init(&iter, NULL, 0, 0));
+    CHECK(!rm2k_chunk_iter_next(&iter, NULL, &chunk));
+    CHECK(!rm2k_chunk_iter_init(&iter, NULL, 1, 0));
+
+    static const uint8_t header_only[] = { 10, 'L', 'c', 'f', 'M', 'a', 'p', 'U', 'n', 'i', 't' };
+    Rm2kBytes header, body;
+    CHECK(rm2k_split_header(header_only, sizeof header_only, &header, &body));
+    CHECK(body.len == 0 && body.data == NULL);
+    CHECK(rm2k_chunk_iter_init(&iter, body.data, body.len, 0));
 }
 
 static void test_truncated_input_is_an_error_not_a_crash(void) {
@@ -169,10 +186,10 @@ static void test_database_round_trip(const char* path) {
 
     Rm2kDiagnostics* diag = rm2k_diagnostics_new();
     Rm2kError err = RM2K_ERROR_OK;
-    Rm2kDatabase* db = rm2k_database_load(bytes, len, diag, &err);
-    CHECK(db != NULL);
+    Rm2kDatabase* database = rm2k_database_load(bytes, len, diag, &err);
+    CHECK(database != NULL);
     CHECK(err == RM2K_ERROR_OK);
-    if (!db) {
+    if (!database) {
         free(bytes);
         rm2k_diagnostics_free(diag);
         return;
@@ -180,23 +197,23 @@ static void test_database_round_trip(const char* path) {
 
     printf("  %zu diagnostics\n", rm2k_diagnostics_count(diag));
 
-    Rm2kBytes header = rm2k_database_header(db);
+    Rm2kBytes header = rm2k_database_header(database);
     CHECK(header.len == 11);
     CHECK(memcmp(header.data, "LcfDataBase", 11) == 0);
 
     /* Actor names come back as raw bytes. */
-    size_t actors = rm2k_database_list_len(db, RM2K_DB_LIST_ACTORS);
-    printf("  %zu actors, engine %s\n", actors, rm2k_database_engine(db) == RM2K_ENGINE_R2K3 ? "2003" : "2000");
+    size_t actors = rm2k_database_list_len(database, RM2K_DB_LIST_ACTORS);
+    printf("  %zu actors, engine %s\n", actors, rm2k_database_engine(database) == RM2K_ENGINE_R2K3 ? "2003" : "2000");
     CHECK(actors > 0);
 
     Rm2kNamed first;
-    CHECK(rm2k_database_list_get(db, RM2K_DB_LIST_ACTORS, 0, &first));
+    CHECK(rm2k_database_list_get(database, RM2K_DB_LIST_ACTORS, 0, &first));
     printf("  actor[0] id=%d name=\"%.*s\"\n", first.id, (int)first.name.len, first.name.data);
-    CHECK(!rm2k_database_list_get(db, RM2K_DB_LIST_ACTORS, actors, &first));
+    CHECK(!rm2k_database_list_get(database, RM2K_DB_LIST_ACTORS, actors, &first));
 
     /* Round-trip must be byte-exact. */
     size_t out_len = 0;
-    uint8_t* out = rm2k_database_save(db, rm2k_database_engine(db), true, &out_len);
+    uint8_t* out = rm2k_database_save(database, rm2k_database_engine(database), true, &out_len);
     CHECK(out != NULL);
     CHECK(out_len == len);
     CHECK(out && memcmp(out, bytes, len < out_len ? len : out_len) == 0);
@@ -208,7 +225,7 @@ static void test_database_round_trip(const char* path) {
     );
     rm2k_buffer_free(out, out_len);
 
-    rm2k_database_free(db);
+    rm2k_database_free(database);
     rm2k_diagnostics_free(diag);
     free(bytes);
 }
@@ -266,8 +283,9 @@ static void test_zero_copy_walk(const char* path) {
     CHECK(rm2k_list_walker_init(&walker, events.data.data, events.data.len, events.offset, NULL));
     size_t event_count = 0;
     Rm2kListItem item;
-    while (rm2k_list_walker_next(&walker, NULL, &item))
+    while (rm2k_list_walker_next(&walker, NULL, &item)) {
         event_count++;
+    }
     printf("  %zu events via the generic walker\n", event_count);
     CHECK(event_count > 0);
 
@@ -302,8 +320,9 @@ int main(int argc, char** argv) {
         for (int i = 1; i <= 8; i++) {
             snprintf(path, sizeof path, "%s/Map%04d.lmu", argv[1], i);
             FILE* probe = fopen(path, "rb");
-            if (!probe)
+            if (!probe) {
                 continue;
+            }
             fclose(probe);
             printf("  -- Map%04d.lmu\n", i);
             test_zero_copy_walk(path);

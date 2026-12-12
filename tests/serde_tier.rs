@@ -37,12 +37,20 @@ fn populated() -> Database<'static> {
     db
 }
 
+/// Serialise to JSON and back, requiring the same value. Returns the copy, for extra assertions.
+fn assert_json_round_trip<T>(value: &T) -> T
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + core::fmt::Debug,
+{
+    let json = serde_json::to_string(value).unwrap();
+    let back: T = serde_json::from_str(&json).unwrap();
+    assert_eq!(&back, value);
+    back
+}
+
 #[test]
 fn a_database_survives_json() {
-    let db = populated();
-    let json = serde_json::to_string(&db).unwrap();
-    let back: Database<'static> = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, db);
+    assert_json_round_trip(&populated());
 }
 
 #[test]
@@ -101,9 +109,7 @@ fn a_map_with_event_commands_survives_json() {
     event.pages = List(vec![page]);
     map.events = List(vec![event]);
 
-    let json = serde_json::to_string(&map).unwrap();
-    let back: Map<'static> = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, map);
+    let back = assert_json_round_trip(&map);
     assert_eq!(back.events[0].pages[0].event_commands[0].string.as_bytes(), SHIFT_JIS);
 }
 
@@ -117,9 +123,7 @@ fn a_tree_map_survives_json() {
     info.name = DbStr::from_vec(SHIFT_JIS.to_vec());
     tree.maps = List(vec![info]);
 
-    let json = serde_json::to_string(&tree).unwrap();
-    let back: TreeMap<'static> = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, tree);
+    assert_json_round_trip(&tree);
 }
 
 #[test]
@@ -134,24 +138,10 @@ fn a_bit_array_serialises_as_booleans_not_as_text() {
 }
 
 #[test]
-fn a_deserialised_value_owns_its_data() {
-    // `Database<'static>` from a short-lived string: only possible because text deserialises
-    // owned rather than borrowing from the input.
-    let detached: Database<'static> = {
-        let json = serde_json::to_string(&populated()).unwrap();
-        serde_json::from_str(&json).unwrap()
-    };
-    assert_eq!(detached.actors[0].name.as_bytes(), SHIFT_JIS);
-}
-
-#[test]
-fn enums_and_flags_serialise() {
+fn a_flag_bundle_survives_json() {
     let mut troop_page = rm2k::rpg::TroopPageCondition::defaults(Engine::R2K);
     troop_page.flags.switch_a = true;
-    let json = serde_json::to_string(&troop_page).unwrap();
-    let back: rm2k::rpg::TroopPageCondition = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, troop_page);
-    assert!(back.flags.switch_a);
+    assert_json_round_trip(&troop_page);
 }
 
 #[test]
@@ -197,23 +187,20 @@ fn a_string_list_survives_json() {
         DbStr::default(),
         DbStr::from_bytes(b"x"),
     ]);
-    let json = serde_json::to_string(&list).unwrap();
-    let back: StrList<'static> = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, list);
+    assert_json_round_trip(&list);
 }
 
 #[test]
 fn a_move_command_survives_json() {
     let command = MoveCommand {
-        code: 41,
+        // The one code that carries every operand.
+        code: 35,
         string: DbStr::from_bytes(SHIFT_JIS),
         parameter_a: 1,
         parameter_b: 2,
         parameter_c: 3,
     };
-    let json = serde_json::to_string(&command).unwrap();
-    let back: MoveCommand<'static> = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, command);
+    assert_json_round_trip(&command);
 }
 
 #[test]
@@ -225,4 +212,108 @@ fn text_takes_bytes_lent_by_the_deserializer() {
     let deserializer = BorrowedBytesDeserializer::<Error>::new(&[1, 2, 3]);
     let text = DbStr::deserialize(deserializer).unwrap();
     assert_eq!(text.as_bytes(), &[1, 2, 3]);
+}
+
+#[test]
+fn a_byte_array_element_that_does_not_fit_a_byte_is_rejected() {
+    // CBOR array [1, 256]. Not JSON: a human-readable format reads text, so it would refuse any array
+    // for the wrong reason.
+    let err = ciborium::from_reader::<DbStr<'static>, _>([0x82, 0x01, 0x19, 0x01, 0x00].as_slice()).unwrap_err();
+    assert!(err.to_string().contains("expected u8"), "{err}");
+}
+
+#[test]
+fn a_flag_that_is_not_a_boolean_is_rejected() {
+    let err = serde_json::from_str::<rm2k::BitArray<'static>>("[false,2]").unwrap_err();
+    assert!(err.to_string().contains("expected a boolean"), "{err}");
+}
+
+/// A format that does not describe itself reads fields by position, so none may be skipped.
+#[test]
+fn a_database_survives_a_non_self_describing_format() {
+    let db = populated();
+    let bytes = postcard::to_allocvec(&db).unwrap();
+    assert_eq!(postcard::from_bytes::<Database<'static>>(&bytes).unwrap(), db);
+}
+
+/// `JSON.stringify` drops the `undefined` that an empty block becomes in JS.
+#[test]
+fn a_database_loads_without_its_empty_blocks() {
+    let db = populated();
+    let mut json = serde_json::to_value(&db).unwrap();
+    for key in ["commonevent_d2", "commonevent_d3", "class_d1"] {
+        assert!(json.as_object_mut().unwrap().remove(key).is_some(), "{key}");
+    }
+    assert_eq!(serde_json::from_value::<Database<'static>>(json).unwrap(), db);
+}
+
+#[test]
+fn values_that_would_read_back_differently_are_rejected() {
+    let mut actor = Actor::defaults(Engine::R2K);
+    actor.parameters.maxhp = Packed(vec![1]);
+    let json = serde_json::to_string(&actor).unwrap();
+    assert!(serde_json::from_str::<Actor>(&json).is_err(), "unequal curves");
+
+    let command = EventCommand::default();
+    let json = serde_json::to_string(&command).unwrap();
+    assert!(serde_json::from_str::<EventCommand>(&json).is_err(), "code 0");
+
+    // Code 1 carries neither, code 32 one parameter.
+    for (code, string, parameter_b) in [(1, "hero", 0), (32, "", 7)] {
+        let json = format!(
+            r#"{{"code":{code},"string":"{string}","parameter_a":0,"parameter_b":{parameter_b},"parameter_c":0}}"#
+        );
+        assert!(serde_json::from_str::<MoveCommand>(&json).is_err(), "{json}");
+    }
+
+    let unknown = r#"{"data":[],"id":0,"anchor":0}"#;
+    assert!(serde_json::from_str::<rm2k::UnknownChunk>(unknown).is_err(), "id 0");
+
+    // Trailing empty strings in StrList are trimmed on deserialize to match reload.
+    let list: StrList<'_> = serde_json::from_str(r#"["a","",""]"#).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].as_bytes(), b"a");
+}
+
+#[test]
+fn an_unknown_chunk_anchored_to_no_field_is_still_written() {
+    let mut map = Map::defaults(Engine::R2K);
+    map.unknown_chunks.push(rm2k::UnknownChunk {
+        data: vec![9],
+        id: 200,
+        anchor: 999,
+    });
+    let bytes = file::to_vec(|out| file::save_map(&map, out, Engine::R2K, SaveOpt::default(), b""));
+    assert_eq!(
+        map.body_size(Engine::R2K) as usize + 1,
+        bytes.len() - 11,
+        "sized as written"
+    );
+    let back = file::load_map(&bytes).unwrap();
+    assert_eq!(back.unknown_chunks.len(), 1);
+    assert_eq!(back.unknown_chunks[0].data, [9]);
+}
+
+#[test]
+fn unknown_chunk_and_dbstr_survive_readable_and_binary_formats() {
+    let mut map = Map::defaults(Engine::R2K);
+    let mut event = rm2k::rpg::Event::defaults(Engine::R2K);
+    event.id = 1;
+    event.name = DbStr::from_vec(SHIFT_JIS.to_vec());
+    map.events.push(event);
+    map.unknown_chunks.push(rm2k::UnknownChunk {
+        data: vec![0x82, 0xA0, 1],
+        id: 200,
+        anchor: 0,
+    });
+
+    assert_json_round_trip(&map);
+
+    let postcard_bytes = postcard::to_allocvec(&map).unwrap();
+    assert_eq!(postcard::from_bytes::<Map<'static>>(&postcard_bytes).unwrap(), map);
+
+    let mut cbor_bytes = Vec::new();
+    ciborium::ser::into_writer(&map, &mut cbor_bytes).unwrap();
+    let cbor_back: Map<'static> = ciborium::de::from_reader(cbor_bytes.as_slice()).unwrap();
+    assert_eq!(cbor_back, map);
 }
