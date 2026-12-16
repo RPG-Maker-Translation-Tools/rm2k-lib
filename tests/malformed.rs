@@ -1,10 +1,3 @@
-//! Regression tests for what fuzzing (`fuzz/`) found: hostile input that used to allocate gigabytes
-//! or loop for billions of iterations, and must be an ordinary bounded result instead.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
 use rm2k::{
     Ctx, EmptyBlock, Engine, EventCommandIter, EventCommandList, ListWalker, MoveCommandList, NullSink, Rect,
     cursor::{DIAG_BUDGET, STRUCT_BUDGET},
@@ -410,4 +403,15 @@ fn commands_and_unknown_chunks_stop_at_the_struct_budget() {
     assert_eq!((map.unknown_chunks.len(), map.chipset_id), (fit, 5));
     assert_eq!(found.len(), DIAG_BUDGET as usize);
     assert_eq!(found[found.len() - 1].kind, DiagKind::EntryBudgetExhausted);
+}
+
+#[test]
+fn truncated_chunk_header_reports_only_short_chunk() {
+    for body in [&[0x80u8][..], &[0x0B, 0x80][..]] {
+        let bytes = file_bytes(wire::LDB_HEADER, body);
+        let mut found: Vec<Diagnostic> = Vec::new();
+        file::load_database_with(&bytes, &mut found).unwrap();
+        assert_eq!(found.len(), 1, "body={body:02x?}: {found:?}");
+        assert_eq!(found[0].kind, DiagKind::ShortChunk, "body={body:02x?}");
+    }
 }

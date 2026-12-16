@@ -1,1 +1,1 @@
-doc-valid-idents = ["EasyRPG", "fire::fire", ".."]
+doc-valid-idents = ["EasyRPG", ".."]

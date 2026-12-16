@@ -1,5 +1,3 @@
-//! Tests for `rm2k::sink` - the `Sink` trait and its `SliceSink`/`CountSink` implementations.
-
 use rm2k::{
     WriteError,
     sink::{CountSink, Sink, SliceSink},

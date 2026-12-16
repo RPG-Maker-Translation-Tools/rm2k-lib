@@ -25,11 +25,11 @@ exclude = [
 ]
 
 [workspace]
-members = [".", "capi", "fuzz", "wasm"]
+members = [".", "capi", "fuzz", "python", "wasm"]
 resolver = "3"
 
 [workspace.package]
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.85.0"
 authors = ["savannstm <savannstm@gmail.com>"]
@@ -67,7 +67,6 @@ postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 serde_json = { version = "1.0.157", default-features = false, features = [
     "alloc",
 ] }
-yaml_serde = "0.10.7"
 
 # Benchmarks only run natively: criterion's rayon does not build for wasm.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
@@ -127,6 +126,22 @@ name = "golden"
 required-features = ["alloc"]
 
 [[example]]
+name = "basic"
+required-features = ["std"]
+
+[[example]]
+name = "edit_map"
+required-features = ["std"]
+
+[[example]]
+name = "edit_tree_map"
+required-features = ["std"]
+
+[[example]]
+name = "edit_save"
+required-features = ["std"]
+
+[[example]]
 name = "fixture_check"
 required-features = ["std"]
 
@@ -135,7 +150,27 @@ name = "dump_text"
 required-features = ["std"]
 
 [[example]]
-name = "to_yaml"
+name = "actor_levels"
+required-features = ["std"]
+
+[[example]]
+name = "add_message"
+required-features = ["std"]
+
+[[example]]
+name = "stream_save"
+required-features = ["std"]
+
+[[example]]
+name = "custom_record"
+required-features = ["std"]
+
+[[example]]
+name = "walk_chunks"
+required-features = ["std"]
+
+[[example]]
+name = "to_json"
 required-features = ["std", "serde"]
 
 # The `no_std` C build needs abort-on-panic, and the panic handler in capi/src/lib.rs aborts anyway.
@@ -149,6 +184,15 @@ panic = "abort"
 inherits = "release"
 opt-level = 2
 debug = 2
+
+[profile.python-dev]
+inherits = "dev"
+panic = "unwind"
+
+[profile.python-dist]
+inherits = "release"
+panic = "unwind"
+strip = "symbols"
 
 [profile.opt]
 inherits = "release"

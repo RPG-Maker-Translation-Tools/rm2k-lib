@@ -1,19 +1,35 @@
-//! Allocation-free iteration over event and move-route command lists.
+//! Scan event commands without loading the whole map or database.
 //!
-//! [`EventCommandIter`] and [`MoveCommandIter`] walk a command list, handing back each command as
-//! a borrowed view into the input buffer: no `Vec`, no string copies, no allocator. For embedded
-//! consumers that walk a map's events, match command codes, and read strings.
+//! After reading the header, pass the remaining bytes and their file offset to
+//! [`CommandLists::in_map`]. Each call to [`CommandLists::next`] finds a page’s
+//! command list. [`CommandListAt::commands`] lets you inspect its commands in order.
 //!
-//! Event command lists are the format's oddest corner. They carry **no element count and no
-//! length prefix of their own** - the list ends at four consecutive zero bytes, which is what a
-//! command with `code == 0` looks like. Each command is:
+//! The example selects Show Message (`10110`) and continuation lines (`20110`).
+//! Each string contains the original bytes in the game’s encoding.
 //!
-//! ```text
-//! varint(code) varint(indent) varint(len) len*u8 varint(n) n*varint
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use rm2k::{Ctx, Cursor, Engine, NullSink, event::CommandLists};
+//!
+//! let bytes = std::fs::read("Map0001.lmu")?;
+//! let mut map = Cursor::new(&bytes);
+//! map.lstring().ok_or("Missing map header")?;
+//! let mut sink = NullSink;
+//! let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+//! let mut lists = CommandLists::in_map(map.remaining(), map.offset(), &mut ctx);
+//! while let Some(list) = lists.next(&mut ctx) {
+//!     let mut commands = list.commands();
+//!     while let Some(cmd) = commands.next(&mut ctx) {
+//!         if matches!(cmd.code, 10110 | 20110) {
+//!             println!("{:?}", cmd.string);
+//!         }
+//!     }
+//! }
+//! # Ok(())
+//! # }
 //! ```
 //!
-//! Move routes are framed differently again: no terminator and no count, they simply run to the
-//! end of the enclosing chunk, and each command's payload shape depends on its own code.
+//! For databases, see [`CommandLists::in_common_events`] and [`CommandLists::in_battle_events`].
 
 use crate::{
     cursor::{ChunkIter, Ctx, Cursor, ListWalker},
@@ -249,10 +265,20 @@ pub struct MoveCommandRef<'a> {
     pub parameter_c: i32,
 }
 
-/// The move-route command codes whose payload is not empty.
+/// Identify move commands that carry extra data.
 ///
-/// Only these four change how many bytes a move command occupies, so they are the only ones the
-/// codec names.
+/// Match [`MoveCommandRef::code`] against these constants to decide which
+/// operands to read. For example, `SWITCH_ON` stores the switch ID in `parameter_a`.
+///
+/// ```
+/// use rm2k::{Ctx, Engine, MoveCommandIter, NullSink, event::move_code};
+///
+/// let mut route = MoveCommandIter::new(&[32, 7], 0);
+/// let cmd = route.next(&mut Ctx::new(Engine::R2K, &mut NullSink)).unwrap();
+/// if cmd.code == move_code::SWITCH_ON {
+///     assert_eq!(cmd.parameter_a, 7);
+/// }
+/// ```
 pub mod move_code {
     /// Turns a switch on; carries one integer.
     pub const SWITCH_ON: i32 = 32;
@@ -280,6 +306,13 @@ impl<'a> MoveCommandIter<'a> {
         Self {
             cur: Cursor::with_base(data, base),
         }
+    }
+
+    /// Current file-absolute offset of the iterator.
+    #[cfg(feature = "alloc")]
+    #[inline]
+    pub(crate) const fn offset(&self) -> u32 {
+        self.cur.offset()
     }
 
     /// Yield the next command, or `None` at the end of the payload.
@@ -358,15 +391,21 @@ pub fn event_command_len(code: i32, indent: i32, string_len: usize, params: &[i3
     total
 }
 
-/// The chunk ids on the route from a file root down to a command list.
+/// Chunk IDs for navigating directly to event lists.
 ///
-/// Reaching an event command means walking `Map` -> `Event` -> `EventPage` -> commands. The core
-/// tier has no typed structs for that (they need `alloc`), so the few ids on the route are named
-/// here rather than hardcoded by callers.
+/// Pass one of these IDs to [`ChunkIter::find`](crate::ChunkIter::find) to
+/// select a field, such as the events list in a map body. To visit every
+/// command list in a map, use [`CommandLists::in_map`] instead.
 ///
-/// Deliberately not the full set: liblcf generates 2 960 lines of chunk-id enums across four
-/// `chunks.h` files, and nothing in the core tier needs the other ~1 190 ids. For any other chunk,
-/// use the `alloc` tier's typed structs.
+/// ```
+/// use rm2k::{ChunkIter, Ctx, Engine, NullSink, event::path};
+///
+/// let body = &[0x51, 1, 0, 0];
+/// let mut sink = NullSink;
+/// let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+/// let events = ChunkIter::find(body, 0, path::MAP_EVENTS, &mut ctx, "Map").unwrap();
+/// assert_eq!(events.data, &[0]); // Empty event list.
+/// ```
 pub mod path {
     /// `Map::events` - a list of `Event`.
     pub const MAP_EVENTS: u32 = 0x51;
@@ -423,11 +462,6 @@ enum Shape {
 }
 
 /// Finds every event command list under a file root, without allocating.
-///
-/// What makes the core tier usable for real work. liblcf cannot express it: reaching one map's
-/// commands means parsing the whole `rpg::Map` into `std::vector`s, copying every string. Here the
-/// traversal is spans into the caller's buffer, so it runs on a microcontroller against a
-/// memory-mapped file.
 ///
 /// ```
 /// # use rm2k::{event::CommandLists, Ctx, Engine, NullSink};

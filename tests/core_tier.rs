@@ -1,14 +1,3 @@
-//! The core tier's headline claim, checked against the `alloc` tier.
-//!
-//! `CommandLists` walks a file down to its event commands using nothing but spans into the
-//! caller's buffer. These tests build a map with the typed API, serialize it, then walk it back
-//! with the allocation-free API and assert the two agree - which is the only way to be sure the
-//! hardcoded chunk ids in `event::path` actually match the schema.
-//!
-//! Everything the core tier touches here is exercised through fixed-size buffers and
-//! `SliceSink`/`NullSink`, never `Vec`, so this would still compile under `--no-default-features`
-//! if the fixtures did not have to be built with the typed API first.
-
 use rm2k::{
     Ctx, DbStr, Engine, NullSink,
     event::CommandLists,
@@ -54,10 +43,6 @@ fn map_with_events() -> Vec<u8> {
     body
 }
 
-#[allow(
-    clippy::elidable_lifetime_names,
-    reason = "The explicit lifetime documents the borrowed data."
-)]
 fn walk<'a>(mut lists: CommandLists<'a>, ctx: &mut Ctx<'_>) -> Vec<(i32, i32, i32, Vec<u8>)> {
     let mut out = Vec::new();
     while let Some(list) = lists.next(ctx) {
@@ -155,10 +140,6 @@ fn garbage_never_panics_and_never_hangs() {
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
 fn an_owner_without_a_command_chunk_is_skipped() {
     // A common-event list holding one element, id 1, whose only chunk is its name "a". There is no
     // command chunk to find, so the walker must move past it and report nothing.

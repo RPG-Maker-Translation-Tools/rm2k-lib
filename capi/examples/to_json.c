@@ -1,9 +1,7 @@
-#include <rm2k/rm2k.h>
+#include "files.h"
 
 #include "yyjson/yyjson.h"
-
-#include <stdio.h>
-#include <stdlib.h>
+#include <rm2k/rm2k.h>
 
 // Built against a no_std rm2k-capi (see the build steps below), which has no allocator of its own:
 // give it one via rm2k_set_allocator before any other allocating rm2k_* call. malloc/free happen to
@@ -12,14 +10,17 @@ static uint8_t* host_alloc(size_t size, size_t align) {
     if (size == 0) {
         size = 1;
     }
-    // malloc only guarantees alignof(max_align_t) (16 bytes on every target here); stricter
-    // alignment goes through the platform's aligned allocator (MSVC's UCRT has no aligned_alloc).
-    if (align <= 16) {
+    // malloc only guarantees _Alignof(max_align_t); stricter alignment goes through
+    // the platform's aligned allocator (MSVC's UCRT has no aligned_alloc).
+    if (align <= _Alignof(max_align_t)) {
         return (uint8_t*)malloc(size);
     }
 #ifdef _WIN32
     return (uint8_t*)_aligned_malloc(size, align);
 #else
+    if (size > SIZE_MAX - (align - 1)) {
+        return NULL;
+    }
     size_t rounded = (size + align - 1) & ~(align - 1);
     return (uint8_t*)aligned_alloc(align, rounded);
 #endif
@@ -27,7 +28,7 @@ static uint8_t* host_alloc(size_t size, size_t align) {
 
 static void host_free(uint8_t* ptr, size_t size, size_t align) {
     (void)size;
-    if (align <= 16) {
+    if (align <= _Alignof(max_align_t)) {
         free(ptr);
         return;
     }
@@ -38,32 +39,15 @@ static void host_free(uint8_t* ptr, size_t size, size_t align) {
 #endif
 }
 
-static uint8_t* read_file(const char* path, size_t* out_len) {
-    FILE* file = fopen(path, "rb");
-    if (!file) {
-        return NULL;
-    }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-    if (size < 0) {
-        fclose(file);
-        return NULL;
-    }
-    uint8_t* buf = malloc((size_t)size ? (size_t)size : 1);
-    if (!buf) {
-        fclose(file);
-        return NULL;
-    }
-    size_t got = fread(buf, 1, (size_t)size, file);
-    fclose(file);
-    *out_len = got;
-    return buf;
-}
-
 /* Latin-1 -> UTF-8, one code point per input byte. Caller frees with free(). */
 static char* latin1_to_utf8(const uint8_t* data, size_t len, size_t* out_len) {
+    if (len > (SIZE_MAX - 1) / 2) {
+        return NULL;
+    }
     char* buf = malloc((len * 2) + 1);
+    if (!buf) {
+        return NULL;
+    }
     size_t width = 0;
     for (size_t idx = 0; idx < len; idx++) {
         uint8_t byte = data[idx];
@@ -83,6 +67,9 @@ static char* latin1_to_utf8(const uint8_t* data, size_t len, size_t* out_len) {
 static void add_bytes(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, Rm2kBytes bytes) {
     size_t utf8_len = 0;
     char* utf8 = latin1_to_utf8(bytes.data, bytes.len, &utf8_len);
+    if (!utf8) {
+        return;
+    }
     yyjson_mut_obj_add_strncpy(doc, obj, key, utf8, utf8_len);
     free(utf8);
 }
@@ -100,6 +87,9 @@ static const Rm2kDbList LIST_IDS[] = {
 
 static yyjson_mut_doc* build_database_json(const Rm2kDatabase* database) {
     yyjson_mut_doc* doc = yyjson_mut_doc_new(NULL);
+    if (!doc) {
+        return NULL;
+    }
     yyjson_mut_val* root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
 
@@ -135,7 +125,9 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    rm2k_set_allocator(host_alloc, host_free);
+    if (!rm2k_set_allocator(host_alloc, host_free)) {
+        return 1;
+    }
 
     size_t len = 0;
     uint8_t* data = read_file(argv[1], &len);
@@ -173,6 +165,12 @@ int main(int argc, char** argv) {
     }
 
     yyjson_mut_doc* doc = build_database_json(database);
+    if (!doc) {
+        fprintf(stderr, "out of memory building JSON\n");
+        rm2k_database_free(database);
+        rm2k_diagnostics_free(diagnostics);
+        return 1;
+    }
 
     FILE* out = stdout;
     if (argc >= 3) {

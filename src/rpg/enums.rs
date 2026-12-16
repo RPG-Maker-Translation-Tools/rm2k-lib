@@ -1,4 +1,17 @@
-//! Named constants for the schema's enumerated fields.
+//! Named values for fields on [`crate::rpg`] records.
+//!
+//! Assign or compare [`EventPageTrigger`] constants to control when a page
+//! runs. [`EventPageTrigger::name`] returns the known name for display, or
+//! `None` for an unrecognized value. [`EventPageTrigger::get`] returns the
+//! numeric value either way.
+//!
+//! ```
+//! use rm2k::{Engine, LcfStruct, rpg::{EventPage, enums::EventPageTrigger}};
+//!
+//! let mut page = EventPage::defaults(Engine::R2K);
+//! page.trigger = EventPageTrigger::AUTO_START;
+//! assert_eq!(page.trigger.name(), Some("AUTO_START"));
+//! ```
 
 use crate::lcf_enum;
 

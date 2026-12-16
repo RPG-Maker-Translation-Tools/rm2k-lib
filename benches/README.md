@@ -36,7 +36,7 @@ Build this repo's comparison harness against it:
 **Linux/macOS:**
 
 ```bash
-clang++ -std=c++17 -O3 -DNDEBUG \
+clang++ -std=c++23 -O3 -DNDEBUG \
     -I /tmp/liblcf/build-bench/src \
     -I /tmp/liblcf/src \
     -I /tmp/liblcf/src/generated \
@@ -50,7 +50,7 @@ clang++ -std=c++17 -O3 -DNDEBUG \
 **Windows:**
 
 ```bash
-clang++ -std=c++17 -O3 -DNDEBUG -fms-runtime-lib=dll \
+clang++ -std=c++23 -O3 -DNDEBUG -fms-runtime-lib=dll \
     -I /tmp/liblcf/build-bench/src \
     -I /tmp/liblcf/src \
     -I /tmp/liblcf/src/generated \

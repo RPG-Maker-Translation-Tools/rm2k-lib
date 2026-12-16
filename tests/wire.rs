@@ -1,12 +1,3 @@
-//! Tests for the wire codec (`rm2k::wire`) - compressed integers.
-//!
-//! Lives here rather than inline in `src/wire.rs` because every item under test is `pub`, so
-//! there is nothing a black-box test needs that an external crate cannot already reach.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
 use rm2k::wire::{
     MAX_VARINT_LEN, MAX_VARINT64_LEN, decode_varint, decode_varint64, encode_varint, encode_varint64, varint_len,
 };
@@ -118,4 +109,21 @@ fn varint64_over_ten_bytes_yields_zero_but_still_consumes() {
     let mut out = [0u8; 10];
     assert_eq!(rm2k::wire::encode_varint64(1 << 63, &mut out), 10);
     assert_eq!(out, ten);
+}
+
+#[test]
+fn five_byte_varint_above_u32_max_overflows() {
+    // 0x90 0x80 0x80 0x80 0x00 encodes 2^32 in 5 bytes; must set overflow rather than wrap to 0.
+    let v = decode_varint(&[0x90, 0x80, 0x80, 0x80, 0x00]).unwrap();
+    assert_eq!((v.value, v.consumed, v.overflow), (0, 5, true));
+}
+
+#[test]
+fn ten_byte_varint64_above_u64_max_overflows() {
+    // 0x82 followed by eight 0x80 and 0x00 encodes 2^64 in 10 bytes.
+    let mut bytes = [0x80u8; 10];
+    bytes[0] = 0x82;
+    bytes[9] = 0x00;
+    let v = decode_varint64(&bytes).unwrap();
+    assert_eq!((v.value, v.consumed, v.overflow), (0, 10, true));
 }

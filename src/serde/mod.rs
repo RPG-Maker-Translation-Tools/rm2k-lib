@@ -4,6 +4,14 @@
 //! [`Serialize`] and [`Deserialize`]; hand-written types get their impls here. Any `serde` format
 //! crate converts a loaded file to and from JSON, YAML, TOML, and the like.
 //!
+//! ```
+//! use rm2k::{Engine, LcfStruct, rpg::Database};
+//!
+//! let db = Database::defaults(Engine::R2K);
+//! let json = serde_json::to_string(&db).unwrap();
+//! assert_eq!(serde_json::from_str::<Database>(&json).unwrap(), db);
+//! ```
+//!
 //! [`DbStr`] is a run of bytes in an unknown encoding, not a string, so there is no honest
 //! lossless mapping onto a JSON string. Two representations, chosen by the format:
 //!
@@ -31,8 +39,9 @@ use crate::{
     rpg::TreeMap,
 };
 use alloc::{string::String, vec::Vec};
+use core::fmt;
 use serde::{
-    de::Visitor,
+    de::{SeqAccess, Visitor},
     {Deserialize, Deserializer, Serialize, Serializer},
 };
 
@@ -158,8 +167,25 @@ impl Serialize for BitArray<'_> {
 
 impl<'de> Deserialize<'de> for BitArray<'_> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let flags = Vec::<bool>::deserialize(deserializer)?;
-        Ok(BitArray::from_vec(flags.into_iter().map(u8::from).collect()))
+        struct BitArrayVisitor;
+
+        impl<'de> Visitor<'de> for BitArrayVisitor {
+            type Value = BitArray<'static>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a sequence of booleans")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                while let Some(flag) = seq.next_element::<bool>()? {
+                    out.push(u8::from(flag));
+                }
+                Ok(BitArray::from_vec(out))
+            }
+        }
+
+        deserializer.deserialize_seq(BitArrayVisitor)
     }
 }
 

@@ -1,9 +1,5 @@
 #![cfg(target_arch = "wasm32")]
 
-//! Browser tests: the same boundary `smoke.rs` covers, but checked against the JavaScript values a
-//! page actually receives - the shape of `LoadResult`, the `Uint8Array` header, and the camelCase
-//! diagnostics. Run with `wasm-pack test --headless --chrome`.
-
 use js_sys::{Array, Object, Reflect};
 use rm2k::{
     Engine, LcfStruct, SaveOpt, file,

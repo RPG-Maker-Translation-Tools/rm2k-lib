@@ -1,33 +1,6 @@
+#include "files.h"
+
 #include <rm2k/rm2k.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-static uint8_t* read_file(const char* path, size_t* size) {
-    FILE* file = fopen(path, "rb");
-    if (!file)
-        return NULL;
-    long length = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-    uint8_t* bytes = NULL;
-    if (length > 0 && fseek(file, 0, SEEK_SET) == 0) {
-        *size = (size_t)length;
-        bytes = malloc(*size);
-        if (bytes && fread(bytes, 1, *size, file) != *size) {
-            free(bytes);
-            bytes = NULL;
-        }
-    }
-    fclose(file);
-    return bytes;
-}
-
-static bool save(const char* path, const uint8_t* bytes, size_t size) {
-    FILE* file = fopen(path, "wbx");
-    if (!file)
-        return false;
-    bool ok = !size || fwrite(bytes, 1, size, file) == size;
-    return fclose(file) == 0 && ok;
-}
 
 static bool rename_actor(uint8_t* bytes, size_t size) {
     Rm2kBytes header, body;
@@ -56,7 +29,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "Usage: basic RPG_RT.ldb edited.ldb\n");
         return 2;
     }
-    size_t size;
+    size_t size = 0;
     uint8_t* bytes = read_file(argv[1], &size);
     Rm2kDatabase* db = bytes && rename_actor(bytes, size) ? rm2k_database_load(bytes, size, NULL, NULL) : NULL;
     if (!db) {
@@ -69,7 +42,7 @@ int main(int argc, char** argv) {
     rm2k_database_free(db);
     free(bytes);
     Rm2kDatabase* copy = edited ? rm2k_database_load(edited, length, NULL, NULL) : NULL;
-    bool ok = copy && save(argv[2], edited, length);
+    bool ok = copy && save_new(argv[2], edited, length);
     if (copy)
         rm2k_database_free(copy);
     if (edited)

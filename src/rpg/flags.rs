@@ -1,4 +1,16 @@
-//! The schema's bit-packed boolean bundles.
+//! Boolean settings on [`crate::rpg`] records.
+//!
+//! [`EventPageConditionFlags`] selects which conditions the game checks for
+//! a page. The associated values live on [`EventPageCondition`](super::EventPageCondition).
+//! To require switch 7, enable the first switch check and set its ID.
+//!
+//! ```
+//! use rm2k::{Engine, LcfStruct, rpg::EventPage};
+//!
+//! let mut page = EventPage::defaults(Engine::R2K);
+//! page.condition.flags.switch_a = true;
+//! page.condition.switch_a_id = 7;
+//! ```
 
 use crate::lcf_flags;
 

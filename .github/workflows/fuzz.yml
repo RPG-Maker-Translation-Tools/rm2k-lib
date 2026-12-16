@@ -11,9 +11,9 @@ on:
       seconds:
         description: Seconds per target
         type: number
-        default: 3600
+        default: 60
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1,4"
 
 permissions:
   contents: read
@@ -30,11 +30,11 @@ jobs:
   fuzz:
     name: Fuzz (${{ matrix.target }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        target: [load, events, capi, serde]
+        target: [load, events, capi, serde, json]
     env:
       FUZZ_WORK: ${{ github.workspace }}/fuzz-work
     steps:
@@ -72,11 +72,14 @@ jobs:
             ~/.cargo/bin/cargo-afl
             ~/.local/share/afl.rs
           key: afl-build-${{ env.NIGHTLY }}-${{ hashFiles('Cargo.lock', 'fuzz/fuzz.sh') }}
+      # Pushes and pull requests get a 60-second smoke run; the twice-weekly schedule fuzzes for 3 hours per target.
       - name: Fuzz
-        run: bash fuzz/fuzz.sh ${{ matrix.target }} ${{ inputs.seconds || 3600 }}
-      # Saved even when the run fails, so that a finding does not throw away the progress.
+        run: bash fuzz/fuzz.sh ${{ matrix.target }} ${{ inputs.seconds || 10800 }}
+      # Saved even when the run fails on schedule/dispatch/default branch, without churning cache quota on PRs.
       - name: Save the corpus
-        if: always()
+        if: >-
+          ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)) }}
         uses: actions/cache/save@v6
         with:
           path: |

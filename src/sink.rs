@@ -1,10 +1,19 @@
-//! Where serialized bytes go.
+//! Choose where serialized bytes go.
 //!
-//! [`Sink`] abstracts the write destination, so one generated `write` serves a fixed stack buffer
-//! on an MCU, a `Vec<u8>`, or a file. No allocator or `std` unless the destination needs one.
+//! [`SliceSink::new`] wraps a buffer you provide. After a write,
+//! [`SliceSink::as_slice`] returns just the bytes used. Here a compressed
+//! integer takes two bytes of an eight-byte buffer.
 //!
-//! `Vec<u8>` cannot fail, so its `Error` is [`Infallible`](core::convert::Infallible): the `alloc`
-//! write path is statically infallible and callers can discard the result.
+//! ```
+//! use rm2k::{sink::SliceSink, wire};
+//!
+//! let mut buffer = [0; 8];
+//! let mut out = SliceSink::new(&mut buffer);
+//! wire::write_varint(&mut out, 128).unwrap();
+//! assert_eq!(out.as_slice(), &[0x81, 0x00]);
+//! ```
+//!
+//! Other destinations include [`CountSink`] for sizing, `Vec<u8>` with `alloc` and `IoSink` with `std`.
 
 use crate::error::WriteError;
 

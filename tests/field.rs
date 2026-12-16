@@ -1,14 +1,3 @@
-//! Tests for `rm2k::field` - the `LcfField` codec impls for primitives, `DbStr`, `BitArray` and
-//! `Packed`.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "Ownership keeps the call site simple and does not require an extra copy."
-)]
 use rm2k::{
     BitArray, Ctx, DbStr, Engine, LcfField, LcfStruct, NullSink, Packed,
     diag::{DiagKind, DiagSink, Diagnostic, SliceSink, StrictSink},

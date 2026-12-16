@@ -1,13 +1,3 @@
-//! Tests for `rm2k::event` - zero-copy event and move-command iteration.
-
-#![allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
 use rm2k::{
     Ctx, Engine, EventCommandIter, MoveCommandIter, NullSink,
     diag::{DiagKind, Diagnostic, SliceSink},

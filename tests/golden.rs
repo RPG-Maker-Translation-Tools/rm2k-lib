@@ -1,10 +1,3 @@
-//! Byte-exact checks against committed LCF files (`tests/fixtures/`).
-//!
-//! Round-tripping `save` -> `load` -> `save` cannot catch a wrong chunk id or default in the schema
-//! when the reader and writer share the same mistake. These files were authored from the wire
-//! specification directly, so any drift in chunk ids, defaults, companion chunks, flag bits, or
-//! terminators shows up as either an unknown-chunk diagnostic on load or a byte mismatch on save.
-
 use rm2k::{Diagnostic, Engine, SaveOpt, StrictSink, event::move_code, file};
 
 const LDB: &[u8] = include_bytes!("fixtures/RPG_RT.ldb");

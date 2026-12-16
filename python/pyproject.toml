@@ -1,0 +1,19 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "rm2k-lib"
+dynamic = ["version"]
+requires-python = ">=3.10"
+description = "Read and write RPG Maker 2000 and 2003 LCF files."
+readme = "README.md"
+license = "WTFPL"
+license-files = ["LICENSE.txt"]
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.maturin]
+python-source = "bindings"
+module-name = "rm2k._native"
+profile = "python-dist"
+locked = true

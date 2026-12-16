@@ -29,5 +29,3 @@ prefix_with_name = true
 # Passed as `uint8_t`, so no signature mentions them.
 [export]
 include = ["Rm2kDbList", "Rm2kEventScope"]
-# A linker symbol for `no_std` builds (see `host_alloc` in lib.rs), not part of the API.
-exclude = ["rust_eh_personality"]

@@ -1,13 +1,11 @@
+#![cfg_attr(any(feature = "alloc", not(doctest)), doc = include_str!("../README.md"))]
 #![cfg_attr(not(test), no_std)]
 #![allow(
-    clippy::wildcard_imports,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
-    clippy::single_match_else
+    clippy::wildcard_imports
 )]
-// The README's example needs `file`, which needs `alloc`, so the page is only attached when it can compile.
-#![cfg_attr(feature = "alloc", doc = include_str!("../README.md"))]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;

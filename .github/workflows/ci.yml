@@ -78,13 +78,19 @@ jobs:
           targets: thumbv7m-none-eabi
       - uses: Swatinem/rust-cache@v2
       - name: no_std
-        run: cargo check --locked --all-targets -p rm2k-lib --no-default-features
+        run: |
+          cargo check --locked --all-targets -p rm2k-lib --no-default-features
+          cargo test --locked -p rm2k-lib --no-default-features --test wire --test cursor --test event --test diag --test engine --test sink
       - name: alloc
-        run: cargo check --locked --all-targets -p rm2k-lib --no-default-features --features alloc
+        run: |
+          cargo check --locked --all-targets -p rm2k-lib --no-default-features --features alloc
+          cargo test --locked -p rm2k-lib --no-default-features --features alloc --tests
       - name: serde
         run: cargo test --no-fail-fast --locked -p rm2k-lib --features serde
       - name: serde without std
-        run: cargo check --locked -p rm2k-lib --no-default-features --features serde --target thumbv7m-none-eabi
+        run: |
+          cargo check --locked -p rm2k-lib --no-default-features --features serde --target thumbv7m-none-eabi
+          cargo test --no-fail-fast --locked -p rm2k-lib --no-default-features --features serde --tests
       - run: cargo build --locked -p rm2k-capi --lib --no-default-features --target thumbv7m-none-eabi
       - name: C library without std
         run: cargo build --locked -p rm2k-capi --no-default-features
@@ -107,6 +113,103 @@ jobs:
       - run: cargo check --locked -p rm2k-capi --lib --all-features
       - run: cargo check --locked -p rm2k-capi --lib --no-default-features
       - run: cargo check --locked -p rm2k-wasm --target wasm32-unknown-unknown --all-features
+      - run: cargo check --locked -p rm2k-python
+
+  python-musl:
+    name: Python wheel (musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64-unknown-linux-musl
+          manylinux: musllinux_1_2
+          args: --locked --manifest-path python/Cargo.toml --profile python-dist --out wheels
+      - name: Verify musl wheel on Alpine
+        run: |
+          python3 python/tests/check_wheel.py wheels/*.whl
+          docker run --rm -v "$PWD:/io:ro" -w /io python:3.13-alpine \
+            sh -ec 'python -m pip install --no-index wheels/*-musllinux_1_2_x86_64.whl && python -I -m unittest discover -s python/tests'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-python-x86_64-unknown-linux-musl
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  python-wheel:
+    name: Python wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: x86_64
+          manylinux: '2_28'
+          args: --locked -m python/Cargo.toml --profile python-dist --out wheels -i ${{ runner.os == 'Windows' && 'python' || 'python3.13' }}
+      - name: Check wheel tags and license
+        shell: bash
+        run: |
+          python python/tests/check_wheel.py wheels/*.whl
+          python -m pip install mypy
+          python -m compileall -q python/examples
+          MYPYPATH=python/bindings python -m mypy python/examples --cache-dir target/mypy
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-python-${{ matrix.os }}
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  python-test:
+    needs: python-wheel
+    name: CPython ${{ matrix.version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.version }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-python-${{ matrix.os }}
+          path: wheels
+      - shell: bash
+        run: |
+          python -m pip install --no-index wheels/*.whl
+          python -I -m unittest discover -s python/tests
+          run() { python -I "python/examples/$1.py" "${@:2}"; }
+          fixtures=tests/fixtures
+          run basic "$fixtures/RPG_RT.ldb" "$RUNNER_TEMP/edited.ldb"
+          run edit_map "$fixtures/Map0001.lmu" "$RUNNER_TEMP/edited.lmu"
+          run edit_tree_map "$fixtures/RPG_RT.lmt" "$RUNNER_TEMP/edited.lmt"
+          run edit_save "$fixtures/Save01.lsd" "$RUNNER_TEMP/edited.lsd"
+          run custom_record
+          run actor_levels "$fixtures/RPG_RT.ldb"
+          run add_message "$fixtures/Map0001.lmu" "$RUNNER_TEMP/message.lmu"
+          run stream_save "$fixtures/RPG_RT.ldb" "$RUNNER_TEMP/streamed.ldb"
+          run walk_chunks "$fixtures/Map0001.lmu"
+          run dump_text "$fixtures"
+          run to_json "$fixtures/RPG_RT.ldb" "$RUNNER_TEMP/database.json"
+          run fixture_check "$fixtures"
 
   c-api:
     name: C API test
@@ -125,12 +228,37 @@ jobs:
           tool: cbindgen,cargo-c
       - run: cargo build --locked -p rm2k-capi --all-features
       - run: cbindgen --config capi/cbindgen.toml --crate rm2k-capi --output target/capi/rm2k/rm2k.h
+      # Catches an example that no step below builds.
+      - name: Verify C example coverage
+        run: |
+          for file in capi/examples/*.c; do
+            case "$(basename "$file" .c)" in
+              basic|edit_map|edit_tree_map|walk_chunks|dump_text|fixture_check|edit_save|add_message|actor_levels|stream_save|custom_record|to_json) ;;
+              *) echo "Uncovered C example: $file"; exit 1 ;;
+            esac
+          done
       # Without a game directory the test runs only its standalone checks, which need no files.
       - run: cc -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/debug/librm2k.a -lpthread -ldl -lm -o target/capi/c_api
       - name: Run C17 example
         run: |
           cc -std=c17 -Wall -Wextra -Werror -Itarget/capi capi/examples/basic.c target/debug/librm2k.a -lpthread -ldl -lm -o target/basic
           target/basic tests/fixtures/RPG_RT.ldb target/edited.ldb
+      - name: Run the other C17 examples
+        run: |
+          for name in edit_map edit_tree_map walk_chunks dump_text fixture_check edit_save add_message actor_levels stream_save custom_record; do
+            cc -std=c17 -Wall -Wextra -Werror -Itarget/capi -Icapi/examples "capi/examples/$name.c" target/debug/librm2k.a -lpthread -ldl -lm -o "target/$name"
+          done
+          target/edit_map tests/fixtures/Map0001.lmu "$RUNNER_TEMP/edited.lmu"
+          target/edit_tree_map tests/fixtures/RPG_RT.lmt "$RUNNER_TEMP/edited.lmt"
+          cp tests/fixtures/* "$RUNNER_TEMP"
+          target/edit_save "$RUNNER_TEMP/Save01.lsd" "$RUNNER_TEMP/edited.lsd"
+          target/add_message "$RUNNER_TEMP/Map0001.lmu" "$RUNNER_TEMP/message.lmu"
+          target/actor_levels tests/fixtures/RPG_RT.ldb
+          target/stream_save tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/streamed.ldb"
+          target/custom_record
+          target/walk_chunks tests/fixtures/Map0001.lmu
+          target/dump_text tests/fixtures/Map0001.lmu
+          target/fixture_check tests/fixtures/RPG_RT.ldb tests/fixtures/Map0001.lmu tests/fixtures/RPG_RT.lmt tests/fixtures/Save01.lsd
       - run: target/capi/c_api
       # The no_std build registers its own allocator, so it gets its own run. Its header is the same file.
       - run: cargo build --locked -p rm2k-capi --no-default-features --target-dir target/nostd
@@ -139,7 +267,8 @@ jobs:
 
       - name: Run the C JSON example
         run: |
-          cc -std=c17 -Itarget/capi capi/examples/to_json.c capi/examples/yyjson/yyjson.c target/debug/librm2k.a -lpthread -ldl -lm -o target/capi/to_json
+          cc -std=c17 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -c -Itarget/capi capi/examples/to_json.c -o target/capi/to_json.o
+          cc -std=c17 target/capi/to_json.o capi/examples/yyjson/yyjson.c target/debug/librm2k.a -lpthread -ldl -lm -o target/capi/to_json
           target/capi/to_json tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k.json"
           jq -e 'type == "object"' "$RUNNER_TEMP/rm2k.json"
       - name: C test against the installed library
@@ -170,16 +299,22 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack
+      # Catches an example that no step below runs.
+      - name: Compile every Node.js example
+        shell: bash
+        run: for file in wasm/examples/*.mjs; do node --check "$file"; done
       - run: cargo clippy --locked -p rm2k-wasm --target wasm32-unknown-unknown --all-targets --all-features -- -D warnings
       # wasm-pack exits 0 even when no test runs, so require at least one passing test in each environment.
       - name: Node.js tests
         shell: bash
         run: |
+          set -o pipefail
           wasm-pack test --node wasm --locked --all-features 2>&1 | tee node.log
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' node.log
       - name: Chrome tests
         shell: bash
         run: |
+          set -o pipefail
           wasm-pack test --headless --chrome wasm --locked --all-features 2>&1 | tee chrome.log
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' chrome.log
 
@@ -189,7 +324,19 @@ jobs:
           node wasm/tests/node.mjs
       - name: Run Node.js example
         run: |
-          node wasm/examples/node.mjs tests/fixtures/RPG_RT.ldb target/edited.ldb
+          node wasm/examples/basic.mjs tests/fixtures/RPG_RT.ldb target/edited.ldb
+          cp tests/fixtures/* "$RUNNER_TEMP"
+          node wasm/examples/edit_map.mjs "$RUNNER_TEMP/Map0001.lmu" "$RUNNER_TEMP/map.out"
+          node wasm/examples/edit_tree_map.mjs "$RUNNER_TEMP/RPG_RT.lmt" "$RUNNER_TEMP/tree.out"
+          node wasm/examples/edit_save.mjs "$RUNNER_TEMP/Save01.lsd" "$RUNNER_TEMP/save.out"
+          node wasm/examples/add_message.mjs "$RUNNER_TEMP/Map0001.lmu" "$RUNNER_TEMP/message.out"
+          node wasm/examples/to_json.mjs "$RUNNER_TEMP/RPG_RT.ldb" "$RUNNER_TEMP/database.json"
+          node wasm/examples/dump_text.mjs tests/fixtures
+          node wasm/examples/actor_levels.mjs tests/fixtures/RPG_RT.ldb
+          node wasm/examples/stream_save.mjs tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/streamed-node.ldb"
+          node wasm/examples/walk_chunks.mjs tests/fixtures/Map0001.lmu
+          node wasm/examples/custom_record.mjs
+          node wasm/examples/fixture_check.mjs tests/fixtures
       - run: wasm-pack build --release --target web wasm --locked
       - name: Load browser example
         run: |
@@ -262,7 +409,7 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -fsanitize=address -Itarget/capi capi/tests/c_api.c target/nostd-asan/x86_64-unknown-linux-gnu/debug/librm2k.a -lpthread -ldl -lm -o target/capi/c_api_nostd_asan
           target/capi/c_api_nostd_asan
 
-  # The daily schedule lives in fuzz.yml, so that pushes here never queue behind or cancel it.
+  # The twice-weekly schedule lives in fuzz.yml, so that pushes here never queue behind or cancel it.
   fuzz:
     if: github.event_name != 'schedule'
     uses: ./.github/workflows/fuzz.yml
@@ -309,12 +456,8 @@ jobs:
       - run: cargo doc --locked --no-deps --target-dir target/capi-docs -p rm2k-capi ${{ matrix.features }}
 
   wasm-docs:
-    name: Wasm binding docs (${{ matrix.features || 'default' }})
+    name: Wasm binding docs
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        features: ["", "--features rm2k/std"]
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
@@ -326,7 +469,7 @@ jobs:
           toolchain: stable
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo doc --locked --no-deps --target wasm32-unknown-unknown -p rm2k-wasm ${{ matrix.features }}
+      - run: cargo doc --locked --no-deps --target wasm32-unknown-unknown -p rm2k-wasm
 
   examples:
     runs-on: ubuntu-24.04
@@ -340,10 +483,19 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --all-features --examples
+      - run: cargo run --locked --example basic -- tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k-rust-edited.ldb"
+      - run: cargo run --locked --example edit_map -- tests/fixtures/Map0001.lmu "$RUNNER_TEMP/rm2k-rust-edited.lmu"
+      - run: cargo run --locked --example edit_tree_map -- tests/fixtures/RPG_RT.lmt "$RUNNER_TEMP/rm2k-rust-edited.lmt"
+      - run: cargo run --locked --example edit_save -- tests/fixtures/Save01.lsd "$RUNNER_TEMP/rm2k-rust-edited.lsd"
+      - run: cargo run --locked --example actor_levels -- tests/fixtures/RPG_RT.ldb
+      - run: cargo run --locked --example add_message -- tests/fixtures/Map0001.lmu "$RUNNER_TEMP/rm2k-rust-message.lmu"
+      - run: cargo run --locked --example stream_save -- tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k-rust-streamed.ldb"
+      - run: cargo run --locked --example walk_chunks -- tests/fixtures/Map0001.lmu
       - run: cargo run --locked --example fixture_check -- tests/fixtures
       - run: cargo run --locked --example dump_text -- tests/fixtures
-      - run: cargo run --locked --features serde --example to_yaml -- tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k.yaml"
-      - run: test -s "$RUNNER_TEMP/rm2k.yaml"
+      - run: cargo run --locked --example custom_record
+      - run: cargo run --locked --features serde --example to_json -- tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k-rust.json"
+      - run: test -s "$RUNNER_TEMP/rm2k-rust.json"
 
   dist:
     name: C archive (${{ matrix.target }}, ${{ matrix.variant }})

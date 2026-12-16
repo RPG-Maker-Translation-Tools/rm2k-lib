@@ -1,12 +1,22 @@
-//! Position tracking and chunk framing over a borrowed byte slice.
+//! Read individual fields without loading a whole file.
 //!
-//! Every LCF chunk is length-prefixed, so [`ChunkIter`] slices each field's payload as a
-//! `&'a [u8]` bounded to that chunk before the field sees it. A field that misreads its payload
-//! cannot reach the next chunk's bytes: malformed input is contained, not just detected.
+//! [`Cursor::lstring`] reads the file header and leaves the cursor at the body.
+//! For a map, database or save, [`ChunkIter::from_cursor`] then walks the fields
+//! in file order. Use [`ChunkIter::find`] when you know the field ID.
 //!
-//! Every read goes through `slice::get`, returning `None` at end of input. No `get_unchecked` or
-//! `transmute` anywhere in the decode path: the input is untrusted, and a mispredicted branch
-//! costs less than a CVE.
+//! Here the first field is the map width, stored as a compressed integer.
+//!
+//! ```
+//! use rm2k::{ChunkIter, Ctx, Cursor, Engine, NullSink, wire};
+//!
+//! let mut input = Cursor::new(b"\x0aLcfMapUnit\x02\x01\x14\x00");
+//! assert_eq!(input.lstring(), Some(wire::LMU_HEADER));
+//!
+//! let mut fields = ChunkIter::from_cursor(input);
+//! let width = fields.next(&mut Ctx::new(Engine::R2K, &mut NullSink), "Map").unwrap();
+//! assert_eq!(width.id, 2);
+//! assert_eq!(width.cursor().varint().unwrap().value, 20);
+//! ```
 
 use crate::{
     diag::{DiagKind, DiagSink, Diagnostic},
@@ -281,18 +291,15 @@ impl<'a> Cursor<'a> {
     #[inline]
     pub fn varint_lenient(&mut self, ctx: &mut Ctx<'_>, struct_name: &'static str, chunk_id: u32) -> i32 {
         let offset = self.offset();
-        match self.varint() {
-            Some(v) => {
-                if v.overflow {
-                    ctx.report(struct_name, chunk_id, offset, DiagKind::BadVarint);
-                }
-                v.value as i32
+        if let Some(v) = self.varint() {
+            if v.overflow {
+                ctx.report(struct_name, chunk_id, offset, DiagKind::BadVarint);
             }
-            None => {
-                self.pos = self.buf.len();
-                ctx.report(struct_name, chunk_id, offset, DiagKind::ShortChunk);
-                0
-            }
+            v.value as i32
+        } else {
+            self.pos = self.buf.len();
+            ctx.report(struct_name, chunk_id, offset, DiagKind::ShortChunk);
+            0
         }
     }
 
@@ -541,7 +548,9 @@ impl<'a> ChunkIter<'a> {
             }
             Some(v) => v.value,
             None => {
-                // The buffer is not empty, so this is an id cut short.
+                // The buffer is not empty, so this is an id cut short. Consume the incomplete
+                // varint so `check_consumed` does not also report `TrailingBytes`.
+                self.cur.skip(usize::MAX);
                 ctx.report(struct_name, 0, id_offset, DiagKind::ShortChunk);
                 self.done = true;
                 return None;
@@ -564,6 +573,7 @@ impl<'a> ChunkIter<'a> {
             }
             Some(v) => v.value as usize,
             None => {
+                self.cur.skip(usize::MAX);
                 ctx.report(struct_name, id, len_offset, DiagKind::ShortChunk);
                 self.done = true;
                 return None;
@@ -571,13 +581,10 @@ impl<'a> ChunkIter<'a> {
         };
 
         let offset = self.cur.offset();
-        let data = match self.cur.take(len) {
-            Some(data) => data,
-            None => {
-                ctx.report(struct_name, id, offset, DiagKind::ChunkOverrun);
-                self.done = true;
-                self.cur.take_rest()
-            }
+        let data = if let Some(data) = self.cur.take(len) { data } else {
+            ctx.report(struct_name, id, offset, DiagKind::ChunkOverrun);
+            self.done = true;
+            self.cur.take_rest()
         };
 
         Some(Chunk { id, data, offset })
@@ -644,7 +651,7 @@ impl<'a> ListWalker<'a> {
         }
     }
 
-    /// How many elements the list declared and has not yielded yet.
+    /// How many elements remain to be yielded (clamped to what the buffer can hold).
     #[must_use]
     #[inline]
     pub const fn remaining(&self) -> u32 {

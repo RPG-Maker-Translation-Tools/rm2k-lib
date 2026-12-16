@@ -13,23 +13,37 @@ wasm-pack build wasm --release --target nodejs --out-dir pkg-node
 
 Serve the web build over HTTP and await its default initializer once before calling the API. The Node.js build initializes on import.
 
-## Getting started
+## Usage
 
 - [Browser](examples/index.html) - Rename the first actor and reload the saved database. Run `python -m http.server --bind 127.0.0.1 --directory wasm` and open [the example](http://127.0.0.1:8000/examples/).
-- [Node.js](examples/node.mjs) - Rename the first actor to `Hero` and verify the saved database. Run `node wasm/examples/node.mjs RPG_RT.ldb edited.ldb`.
+- [Node.js](examples/basic.mjs) - Rename the first actor to `Hero` and verify the saved database. Run `node wasm/examples/basic.mjs RPG_RT.ldb edited.ldb`.
 
-## API
+See the [examples](examples/README.md) and [tests](tests/README.md) for commands and required inputs.
 
-Each loader accepts file bytes and returns a `LoadResult` containing the parsed `value`, original `header` bytes and recoverable `diagnostics`. Unreadable input or a value that cannot be serialized throws an exception.
+### Edit a database
 
-| File | Read | Write |
-| --- | --- | --- |
-| Database (.ldb) | `loadDatabase` | `saveDatabase` |
-| Map (.lmu) | `loadMap` | `saveMap` |
-| Map tree (.lmt) | `loadTreeMap` | `saveTreeMap` |
-| Save (.lsd) | `loadSave` | `saveSave` |
+Edit the returned `value` and supply the original header when saving. Parsing and serialization failures throw JavaScript errors.
 
-Each writer takes `(value, engine, preserve_header, header)` and returns a `Uint8Array`. Pass `true` and the original header for a round trip. `engineFromLdbId(ldb_id)` maps 2003 to `Engine.R2K3` and other IDs to `Engine.R2K`.
+```js
+const db = api.loadDatabase(bytes);
+const value = db.value;
+if (value.actors.length) value.actors[0].name = "Hero";
+const engine = api.engineFromLdbId(value.system.ldb_id);
+const edited = api.saveDatabase(value, engine, true, db.header);
+db.free();
+```
+
+### Edit maps and saves
+
+Use `loadMap` and `saveMap` to [edit event commands](examples/add_message.mjs). Use the engine from the adjacent `RPG_RT.ldb` when saving [maps](examples/edit_map.mjs), [map trees](examples/edit_tree_map.mjs) or [saves](examples/edit_save.mjs).
+
+### Inspect chunks and stream output
+
+Use `walkChunks` for field boundaries and `decodeVarint` for compressed integers. See [walking chunks](examples/walk_chunks.mjs) and [building a record](examples/custom_record.mjs).
+
+Pass a callback to `saveDatabaseStream` to receive successive byte chunks. See [streaming a database](examples/stream_save.mjs).
+
+The API is documented on its declarations in the generated `rm2k_wasm.d.ts`.
 
 ## License
 

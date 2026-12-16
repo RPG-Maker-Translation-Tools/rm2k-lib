@@ -1,11 +1,3 @@
-//! End-to-end round-trips over populated structures.
-//!
-//! The unit tests cover each codec in isolation; these check that a whole file survives the trip
-//! through all of them at once. The property that matters is **byte-exactness**: save, load, save
-//! again, and the two byte streams must be identical. That is what catches default-elision
-//! mistakes, companion-chunk ordering mistakes and flag-packing mistakes, none of which show up
-//! in a value comparison.
-
 #[path = "common/samples.rs"]
 mod samples;
 
@@ -164,6 +156,23 @@ fn a_save_is_byte_stable() {
         |bytes| file::load_save(bytes).unwrap().value.into_owned(),
         Engine::R2K,
     );
+}
+
+#[test]
+fn save_picture_flags_are_not_wiped_under_r2k() {
+    let mut save = Save::defaults(Engine::R2K);
+    let mut pic = rm2k::rpg::SavePicture::defaults(Engine::R2K);
+    pic.id = 1;
+    pic.name = DbStr::from_bytes(b"pic");
+    pic.flags.affected_by_tint = true;
+    save.pictures.push(pic);
+
+    let bytes = file::to_vec(|out| file::save_save(&save, out, Engine::R2K, SaveOpt::default(), b""));
+    let reloaded = file::load_save(&bytes).unwrap().value;
+    // Under R2K, 0x1B flags is omitted (not written as an empty chunk that zeroes defaults).
+    assert!(reloaded.pictures[0].flags.erase_on_map_change);
+    assert!(reloaded.pictures[0].flags.affected_by_flash);
+    assert!(reloaded.pictures[0].flags.affected_by_shake);
 }
 
 #[test]

@@ -1,6 +1,3 @@
-//! Sample files built with the typed API. Shared by the C API's unit tests and the fuzz seed
-//! generator through `#[path]`, so they exercise the same bytes.
-
 use rm2k::{
     DbStr, Engine, LcfStruct, SaveOpt,
     field::List,

@@ -1,6 +1,24 @@
-//! `LMU` structures.
-
-#![allow(clippy::struct_excessive_bools)]
+//! Map tiles and event pages in `MapNNNN.lmu`.
+//!
+//! [`load_map`](crate::file::load_map) reads a [`Map`] with two tile layers and
+//! a list of events. Each [`Event`] has pages with separate command lists, so
+//! count commands per page as shown below. Write edits with [`save_map`](crate::file::save_map).
+//!
+//! For a read-only scan of the commands, [`CommandLists::in_map`](crate::event::CommandLists::in_map)
+//! lets you skip loading the tiles.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let bytes = std::fs::read("Map0001.lmu")?;
+//! let map = rm2k::file::load_map(&bytes)?.value;
+//! for event in map.events.iter() {
+//!     for page in event.pages.iter() {
+//!         println!("Event {} page {} has {} commands", event.id, page.id, page.event_commands.len());
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 use super::{enums::*, *};
 use crate::{

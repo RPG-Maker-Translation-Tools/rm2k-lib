@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 #![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
@@ -10,139 +11,16 @@ use core::{
     ptr,
 };
 
-/// Returns at least `size` writable bytes aligned to `align` (a power of two), or `NULL` on failure.
-/// Live allocations must not overlap.
-pub type Rm2kAllocFn = unsafe extern "C" fn(size: usize, align: usize) -> *mut u8;
+mod runtime;
+pub use runtime::*;
 
-/// Releases a live allocation with its original pointer, size and alignment. Returns nothing.
-pub type Rm2kFreeFn = unsafe extern "C" fn(ptr: *mut u8, size: usize, align: usize);
-
-/// Replaces the library's panic behavior. Never returns.
-pub type Rm2kPanicFn = unsafe extern "C" fn() -> !;
-
-/// Registers the host's panic handler. Built without `std`, panics call it instead of trapping; with `std`,
-/// this has no effect. Optional. Call it before any other library call.
-///
-/// # Safety
-/// The handler must stay valid for the life of the process, must never return or unwind, and must not
-/// reenter the library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rm2k_set_panic_handler(handler: Rm2kPanicFn) {
-    #[cfg(not(feature = "std"))]
-    host_alloc::set_panic(handler);
-    #[cfg(feature = "std")]
-    let _ = handler;
-}
-
-/// Registers the host's allocator.
-///
-/// Must be called exactly once, before any other `rm2k_*` function that allocates, in a `no_std`
-/// build. No effect, and not needed, in the default `std` build, which uses Rust's allocator. See
-/// the README's `no_std` contract.
-///
-/// # Safety
-///
-/// `alloc`/`free` must be valid for the remaining lifetime of the process, safe to call from any
-/// thread this library's functions are called from, and `free` must accept exactly the
-/// `(ptr, size, align)` triples a prior call to `alloc` handed out (same values, not just an
-/// equivalent layout).
-/// Neither callback may unwind or reenter the library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rm2k_set_allocator(alloc: Rm2kAllocFn, free: Rm2kFreeFn) {
-    #[cfg(not(feature = "std"))]
-    host_alloc::set(alloc, free);
-    #[cfg(feature = "std")]
-    let _ = (alloc, free);
-}
-
-// The allocator and panic handler a `no_std` build needs. The `std` build has Rust's own.
-#[cfg(not(feature = "std"))]
-mod host_alloc {
-    use super::{Rm2kAllocFn, Rm2kFreeFn, Rm2kPanicFn};
-    use core::{
-        alloc::{GlobalAlloc, Layout},
-        ptr,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-
-    static ALLOC_FN: AtomicUsize = AtomicUsize::new(0);
-    static FREE_FN: AtomicUsize = AtomicUsize::new(0);
-
-    pub fn set(alloc: Rm2kAllocFn, free: Rm2kFreeFn) {
-        ALLOC_FN.store(alloc as usize, Ordering::Release);
-        FREE_FN.store(free as usize, Ordering::Release);
-    }
-
-    static PANIC_FN: AtomicUsize = AtomicUsize::new(0);
-
-    pub fn set_panic(handler: Rm2kPanicFn) {
-        PANIC_FN.store(handler as usize, Ordering::Release);
-    }
-
-    struct HostAlloc;
-
-    unsafe impl GlobalAlloc for HostAlloc {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let f = ALLOC_FN.load(Ordering::Acquire);
-            if f == 0 {
-                return ptr::null_mut();
-            }
-            // SAFETY: the only value ever stored is an `Rm2kAllocFn` cast to `usize` by `set`.
-            let alloc: Rm2kAllocFn = unsafe { core::mem::transmute(f) };
-            unsafe { alloc(layout.size(), layout.align()) }
-        }
-
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            let f = FREE_FN.load(Ordering::Acquire);
-            if f == 0 {
-                return;
-            }
-            // SAFETY: see `alloc` above; `set` always sets both atomics together.
-            let free: Rm2kFreeFn = unsafe { core::mem::transmute(f) };
-            unsafe { free(ptr, layout.size(), layout.align()) };
-        }
-    }
-
-    #[global_allocator]
-    static HOST_ALLOC: HostAlloc = HostAlloc;
-
-    #[panic_handler]
-    fn panic(_info: &core::panic::PanicInfo) -> ! {
-        let handler = PANIC_FN.load(Ordering::Acquire);
-        if handler != 0 {
-            // SAFETY: the only nonzero value stored is a `Rm2kPanicFn` cast by the setter.
-            let handler: Rm2kPanicFn = unsafe { core::mem::transmute(handler) };
-            // SAFETY: the host guarantees the handler never returns or unwinds.
-            unsafe { handler() }
-        }
-
-        #[cfg(target_os = "none")]
-        loop {
-            core::hint::spin_loop();
-        }
-
-        #[cfg(not(target_os = "none"))]
-        {
-            unsafe extern "C" {
-                fn abort() -> !;
-            }
-            // SAFETY: C `abort` has no preconditions.
-            unsafe { abort() }
-        }
-    }
-
-    // The prebuilt `alloc` references the unwinder's personality even under `panic = "abort"`, and ELF linkers
-    // (not MSVC's) need it defined. Nothing unwinds here, because the panic handler aborts, so it is never called.
-    #[unsafe(no_mangle)]
-    #[allow(clippy::missing_const_for_fn)] // A symbol for the linker, not a function anything calls.
-    pub extern "C" fn rust_eh_personality() {}
-}
-
+use core::ffi::c_void;
 use rm2k::cursor::{ChunkIter, Ctx, ListWalker};
 use rm2k::diag::{Diagnostic, NullSink};
 use rm2k::event::{CommandLists, EventCommandIter};
 use rm2k::owned::IntoOwned;
-use rm2k::{DiagKind, DiagSink, Engine, ReadError, SaveOpt, file};
+use rm2k::wire::{MAX_VARINT_LEN, decode_varint, encode_varint};
+use rm2k::{DbStr, DiagKind, DiagSink, Engine, EventCommand, ReadError, SaveOpt, Setup, Sink, file};
 
 /// What went wrong while loading, or `RM2K_ERROR_OK`.
 #[repr(u8)]
@@ -325,13 +203,6 @@ pub struct Rm2kDiagnostic {
     pub struct_name: Rm2kBytes,
 }
 
-// SAFETY: `struct_name` only ever points at a `&'static str` (`rm2k::Diagnostic::struct_name` is `'static`),
-// which is immutable for the life of the process. Sharing or moving the pointer across threads is therefore sound.
-// The fields are `pub`, so a Rust caller who builds one by hand must keep to the same rule.
-unsafe impl Send for Rm2kDiagnostic {}
-// SAFETY: as for `Send`: the pointee is immutable static data, so concurrent reads cannot race.
-unsafe impl Sync for Rm2kDiagnostic {}
-
 /// Diagnostic kind: a chunk whose id the schema does not know; kept and written back verbatim.
 ///
 /// These mirror `rm2k::DiagKind`; `rm2k_diagnostic_kind_name` labels them.
@@ -421,16 +292,22 @@ pub unsafe extern "C" fn rm2k_diagnostics_get(
     index: usize,
     out: *mut Rm2kDiagnostic,
 ) -> bool {
-    let (Some(d), Some(out)) = (unsafe { diagnostics.as_ref() }, unsafe { out.as_mut() }) else {
+    let Some(d) = (unsafe { diagnostics.as_ref() }) else {
         return false;
     };
+    if out.is_null() {
+        return false;
+    }
     let Some(entry) = d.0.get(index) else { return false };
-    *out = Rm2kDiagnostic {
-        offset: entry.offset,
-        chunk_id: entry.chunk_id,
-        kind: diag_kind_index(entry.kind),
-        struct_name: Rm2kBytes::new(entry.struct_name.as_bytes()),
-    };
+    // SAFETY: caller contract; `write` does not read uninitialised memory.
+    unsafe {
+        out.write(Rm2kDiagnostic {
+            offset: entry.offset,
+            chunk_id: entry.chunk_id,
+            kind: diag_kind_index(entry.kind),
+            struct_name: Rm2kBytes::new(entry.struct_name.as_bytes()),
+        });
+    }
     true
 }
 
@@ -498,10 +375,11 @@ pub unsafe extern "C" fn rm2k_buffer_free(ptr: *mut u8, len: usize) {
     }
 }
 
-fn leak_vec(bytes: Vec<u8>, out_len: &mut usize) -> *mut u8 {
+unsafe fn leak_vec(bytes: Vec<u8>, out_len: *mut usize) -> *mut u8 {
     // `into_boxed_slice` shrinks the allocation to exactly its length, which is what `rm2k_buffer_free` frees.
     let boxed = bytes.into_boxed_slice();
-    *out_len = boxed.len();
+    // SAFETY: caller verified `out_len` is non-null and writable; `write` avoids reading uninit memory.
+    unsafe { out_len.write(boxed.len()) };
     alloc::boxed::Box::into_raw(boxed).cast::<u8>()
 }
 
@@ -593,9 +471,9 @@ unsafe fn load_handle<H: Handle>(
     load: impl FnOnce(&[u8], &mut dyn DiagSink) -> Result<(H::Value, Vec<u8>), ReadError>,
 ) -> *mut H {
     let write_error = |error: Rm2kError| {
-        // SAFETY: caller contract.
-        if let Some(out) = unsafe { out_error.as_mut() } {
-            *out = error;
+        if !out_error.is_null() {
+            // SAFETY: caller contract; `write` avoids creating `&mut Rm2kError` over uninit bytes.
+            unsafe { out_error.write(error) };
         }
     };
 
@@ -630,16 +508,19 @@ unsafe fn save_handle<H: Handle, E>(
         return ptr::null_mut();
     };
     // Without a length the buffer could never be freed, so none is made.
-    // SAFETY: caller contract: `out_len` is writable or NULL.
-    let (Some(engine), Some(out_len)) = (Rm2kEngine::from_raw(engine), unsafe { out_len.as_mut() }) else {
+    let Some(engine) = Rm2kEngine::from_raw(engine) else {
         return ptr::null_mut();
     };
+    if out_len.is_null() {
+        return ptr::null_mut();
+    }
     let mut out = Vec::new();
     let opt = SaveOpt { preserve_header };
     if save(handle.value(), &mut out, engine.into(), opt, handle.header()).is_err() {
         return ptr::null_mut();
     }
-    leak_vec(out, out_len)
+    // SAFETY: caller contract: `out_len` is non-null and writable.
+    unsafe { leak_vec(out, out_len) }
 }
 
 unsafe fn free_handle<H>(handle: *mut H) {
@@ -977,18 +858,289 @@ pub unsafe extern "C" fn rm2k_database_list_get(
     let Some(list) = Rm2kDbList::from_raw(list) else {
         return false;
     };
-    let (Some(handle), Some(out)) = (unsafe { handle.as_ref() }, unsafe { out.as_mut() }) else {
+    let Some(handle) = (unsafe { handle.as_ref() }) else {
         return false;
     };
+    if out.is_null() {
+        return false;
+    }
     let Some((id, name)) = list_at(&handle.value, list, index).1 else {
         return false;
     };
-    *out = Rm2kNamed {
-        id,
-        name: Rm2kBytes::new(name),
-    };
+    // SAFETY: caller contract; `write` does not read uninitialised memory.
+    unsafe {
+        out.write(Rm2kNamed {
+            id,
+            name: Rm2kBytes::new(name),
+        });
+    }
     true
 }
+
+/// Fills in the defaults `RPG_RT` applies after loading a database.
+///
+/// Those are missing level caps and experience settings, and short stat curves. It changes what
+/// saving writes, so skip it for a byte-exact edit. Returns `false` for a `NULL` handle or an unknown `engine`.
+///
+/// # Safety
+///
+/// `handle` must be `NULL` or live, and not borrowed from elsewhere during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm2k_database_setup(handle: *mut Rm2kDatabase, engine: u8) -> bool {
+    // SAFETY: caller contract.
+    let (Some(handle), Some(engine)) = (unsafe { handle.as_mut() }, Rm2kEngine::from_raw(engine)) else {
+        return false;
+    };
+    handle.value.setup(engine.into());
+    true
+}
+
+/// Writes the level cap of the actor at `index` to `out`. It is `-1` until `rm2k_database_setup`
+/// for an actor with no explicit cap. Returns `false` when `index` is out of range.
+///
+/// # Safety
+///
+/// `handle` must be `NULL` or live; `out` must be writable or `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm2k_database_actor_final_level(
+    handle: *const Rm2kDatabase,
+    index: usize,
+    out: *mut i32,
+) -> bool {
+    // SAFETY: caller contract.
+    let Some(handle) = (unsafe { handle.as_ref() }) else {
+        return false;
+    };
+    if out.is_null() {
+        return false;
+    }
+    let Some(actor) = handle.value.actors.get(index) else {
+        return false;
+    };
+    // SAFETY: caller contract; `write` does not read uninitialised memory.
+    unsafe { out.write(actor.final_level) };
+    true
+}
+
+type WriteFn = unsafe extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize) -> bool;
+
+struct CallbackSink {
+    write: WriteFn,
+    ctx: *mut c_void,
+}
+
+impl Sink for CallbackSink {
+    type Error = ();
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), ()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: the caller of `rm2k_database_write` promises the callback accepts its `ctx`;
+        // `bytes` is non-empty and outlives the call.
+        unsafe { (self.write)(self.ctx, bytes.as_ptr(), bytes.len()) }
+            .then_some(())
+            .ok_or(())
+    }
+}
+
+/// Writes the database like `rm2k_database_save`, but hands the bytes to `write` piece by piece
+/// instead of building the file in memory. Pieces are small, so buffer them if a write is costly.
+///
+/// `write` receives `len` bytes at `data`, valid only during the call, and returns `false` to stop.
+///
+/// Returns `false` for a `NULL` argument, an unknown `engine`, or when `write` returned `false`.
+///
+/// # Safety
+///
+/// `handle` must be `NULL` or live. `write` must be safe to call with `ctx`, must not unwind, and
+/// must not mutate or free `handle` (no re-entrant modification or destruction during the write).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm2k_database_write(
+    handle: *const Rm2kDatabase,
+    engine: u8,
+    preserve_header: bool,
+    write: Option<unsafe extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize) -> bool>,
+    ctx: *mut c_void,
+) -> bool {
+    // SAFETY: caller contract.
+    let (Some(handle), Some(engine), Some(write)) = (unsafe { handle.as_ref() }, Rm2kEngine::from_raw(engine), write)
+    else {
+        return false;
+    };
+    let mut out = CallbackSink { write, ctx };
+    let opt = SaveOpt { preserve_header };
+    file::save_database(&handle.value, &mut out, engine.into(), opt, &handle.header).is_ok()
+}
+
+/// Sets the trigger and first switch condition on a map page.
+///
+/// Event and page indices start at zero. Triggers are action (0), touch (1), collision (2), automatic (3) or parallel (4).
+/// A zero switch ID disables the condition. Returns false for invalid arguments.
+///
+/// # Safety
+///
+/// `handle` must be null or a live, exclusively borrowed map.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm2k_map_set_page_trigger(
+    handle: *mut Rm2kMap,
+    event: usize,
+    page: usize,
+    trigger: i32,
+    switch_id: i32,
+) -> bool {
+    let trigger = rm2k::rpg::enums::EventPageTrigger(trigger);
+    if trigger.name().is_none() || switch_id < 0 {
+        return false;
+    }
+    // SAFETY: the caller guarantees exclusive access to a live map for non-null handles.
+    let Some(page) = (unsafe { handle.as_mut() })
+        .and_then(|map| map.value.events.get_mut(event))
+        .and_then(|event| event.pages.get_mut(page))
+    else {
+        return false;
+    };
+    page.trigger = trigger;
+    page.condition.flags.switch_a = switch_id != 0;
+    if switch_id != 0 {
+        page.condition.switch_a_id = switch_id;
+    }
+    true
+}
+
+/// Inserts an event command into an event page of a map.
+///
+/// The command goes before the one at `at` on page `page` of event `event`, both indices into the
+/// loaded map. `string` is raw bytes in the game's code page; `string` and `parameters` may be
+/// `NULL` when their length is `0`.
+///
+/// Returns `false` for an index out of range or a `NULL` pointer with a non-zero length, and for
+/// `code` `0`, which ends a command list.
+///
+/// # Safety
+///
+/// `handle` must be `NULL` or live, and not borrowed from elsewhere during the call. `string` must
+/// point to `string_len` readable bytes and `parameters` to `parameter_count` readable integers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm2k_map_insert_command(
+    handle: *mut Rm2kMap,
+    event: usize,
+    page: usize,
+    at: usize,
+    code: i32,
+    indent: i32,
+    string: *const u8,
+    string_len: usize,
+    parameters: *const i32,
+    parameter_count: usize,
+) -> bool {
+    if code == 0 || (parameter_count != 0 && parameters.is_null()) {
+        return false;
+    }
+    // SAFETY: caller contract.
+    let (Some(handle), Some(string)) = (unsafe { handle.as_mut() }, unsafe { slice(string, string_len) }) else {
+        return false;
+    };
+    let Some(page) = handle
+        .value
+        .events
+        .get_mut(event)
+        .and_then(|event| event.pages.get_mut(page))
+    else {
+        return false;
+    };
+    let commands = &mut page.event_commands.0;
+    if at > commands.len() {
+        return false;
+    }
+    let parameters = if parameter_count == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: caller contract; `parameters` is non-null above.
+        unsafe { core::slice::from_raw_parts(parameters, parameter_count) }.to_vec()
+    };
+    commands.insert(
+        at,
+        EventCommand {
+            code,
+            indent,
+            string: DbStr::from_vec(string.to_vec()),
+            parameters,
+        },
+    );
+    true
+}
+
+/// The party's gold, or `0` for a `NULL` handle.
+///
+/// # Safety
+///
+/// `handle` must be `NULL` or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm2k_save_gold(handle: *const Rm2kSave) -> i32 {
+    // SAFETY: caller contract.
+    unsafe { handle.as_ref() }.map_or(0, |handle| handle.value.inventory.gold)
+}
+
+/// Sets the party's gold. Returns `false` for a `NULL` handle.
+///
+/// # Safety
+///
+/// `handle` must be `NULL` or live, and not borrowed from elsewhere during the call.
+#[unsafe(no_mangle)]
+pub const unsafe extern "C" fn rm2k_save_set_gold(handle: *mut Rm2kSave, gold: i32) -> bool {
+    // SAFETY: caller contract.
+    let Some(handle) = (unsafe { handle.as_mut() }) else {
+        return false;
+    };
+    handle.value.inventory.gold = gold;
+    true
+}
+
+/// Writes `value` as the compressed integer LCF stores every chunk id and length as, and returns
+/// its length, at most `RM2K_MAX_VARINT_LEN`. Returns `0` for a `NULL` `out`.
+///
+/// # Safety
+///
+/// `out` must be `NULL` or point to `RM2K_MAX_VARINT_LEN` writable bytes.
+#[unsafe(no_mangle)]
+pub const unsafe extern "C" fn rm2k_encode_varint(value: u32, out: *mut u8) -> usize {
+    if out.is_null() {
+        return 0;
+    }
+    let mut buf = [0u8; MAX_VARINT_LEN];
+    let len = encode_varint(value, &mut buf);
+    // SAFETY: caller contract: `out` has room for `MAX_VARINT_LEN` writable bytes; `buf` is local.
+    unsafe { ptr::copy_nonoverlapping(buf.as_ptr(), out, len) };
+    len
+}
+
+/// Reads the compressed integer at the start of `data` into `value` and returns the bytes it took,
+/// or `0` when `data` ends inside it or an argument is `NULL`. A value too large for 32 bits reads
+/// as `0`.
+///
+/// # Safety
+///
+/// `data` must be `NULL` or point to `len` readable bytes; `value` must be writable or `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm2k_decode_varint(data: *const u8, len: usize, value: *mut u32) -> usize {
+    if value.is_null() {
+        return 0;
+    }
+    // SAFETY: caller contract.
+    let Some(bytes) = (unsafe { slice(data, len) }) else {
+        return 0;
+    };
+    decode_varint(bytes).map_or(0, |read| {
+        // SAFETY: caller contract; `write` does not read uninitialised memory.
+        unsafe { value.write(read.value) };
+        read.consumed
+    })
+}
+
+/// The longest compressed 32-bit integer.
+pub const RM2K_MAX_VARINT_LEN: usize = 5;
+const _: () = assert!(RM2K_MAX_VARINT_LEN == MAX_VARINT_LEN);
 
 // The zero-copy walkers are C-visible inline structs holding a Rust walker in caller memory:
 // initialize one with its `_init` function and pass it by pointer. It borrows the buffer it was
@@ -1002,9 +1154,9 @@ pub unsafe extern "C" fn rm2k_database_list_get(
 /// Iterator over the chunks of a chunk stream; see `rm2k_chunk_iter_init`.
 ///
 /// Opaque: initialize with `rm2k_chunk_iter_init` and pass by pointer. Borrows the buffer it was
-/// initialised from.
+/// initialised from. Trailing bytes in `_opaque` are left uninitialized, so this struct must not be
+/// copied by value or passed to `MaybeUninit::assume_init`.
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub struct Rm2kChunkIter {
     _opaque: [u64; 8],
 }
@@ -1012,9 +1164,9 @@ pub struct Rm2kChunkIter {
 /// Walker over the elements of an indexed list; see `rm2k_list_walker_init`.
 ///
 /// Opaque: initialize with `rm2k_list_walker_init` and pass by pointer. Borrows the buffer it was
-/// initialised from.
+/// initialised from. Trailing bytes in `_opaque` are left uninitialized, so this struct must not be
+/// copied by value or passed to `MaybeUninit::assume_init`.
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub struct Rm2kListWalker {
     _opaque: [u64; 12],
 }
@@ -1022,9 +1174,9 @@ pub struct Rm2kListWalker {
 /// Walker over the event command lists of a file; see `rm2k_command_lists_init`.
 ///
 /// Opaque: initialize with `rm2k_command_lists_init` and pass by pointer. Borrows the buffer it was
-/// initialised from.
+/// initialised from. Trailing bytes in `_opaque` are left uninitialized, so this struct must not be
+/// copied by value or passed to `MaybeUninit::assume_init`.
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub struct Rm2kCommandLists {
     _opaque: [u64; 32],
 }
@@ -1032,9 +1184,9 @@ pub struct Rm2kCommandLists {
 /// Iterator over the commands of an event command list; see `rm2k_event_commands_init`.
 ///
 /// Opaque: initialize with `rm2k_event_commands_init` and pass by pointer. Borrows the buffer it
-/// was initialised from.
+/// was initialised from. Trailing bytes in `_opaque` are left uninitialized, so this struct must not
+/// be copied by value or passed to `MaybeUninit::assume_init`.
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub struct Rm2kEventCommands {
     _opaque: [u64; 8],
 }
@@ -1102,11 +1254,13 @@ pub unsafe extern "C" fn rm2k_split_header(
         return false;
     };
 
-    if let Some(out) = unsafe { out_header.as_mut() } {
-        *out = Rm2kBytes::new(header);
+    if !out_header.is_null() {
+        // SAFETY: caller contract; `write` does not read uninitialised memory.
+        unsafe { out_header.write(Rm2kBytes::new(header)) };
     }
-    if let Some(out) = unsafe { out_body.as_mut() } {
-        *out = Rm2kBytes::new(cursor.remaining());
+    if !out_body.is_null() {
+        // SAFETY: caller contract; `write` does not read uninitialised memory.
+        unsafe { out_body.write(Rm2kBytes::new(cursor.remaining())) };
     }
     true
 }
@@ -1149,12 +1303,15 @@ pub unsafe extern "C" fn rm2k_chunk_iter_next(
     };
     let found = with_ctx(diagnostics, |ctx| iter.next(ctx, "C"));
     let Some(chunk) = found else { return false };
-    if let Some(out) = unsafe { out.as_mut() } {
-        *out = Rm2kChunk {
-            id: chunk.id,
-            offset: chunk.offset,
-            data: Rm2kBytes::new(chunk.data),
-        };
+    if !out.is_null() {
+        // SAFETY: caller contract; `write` does not read uninitialised memory.
+        unsafe {
+            out.write(Rm2kChunk {
+                id: chunk.id,
+                offset: chunk.offset,
+                data: Rm2kBytes::new(chunk.data),
+            });
+        }
     }
     true
 }
@@ -1178,12 +1335,15 @@ pub unsafe extern "C" fn rm2k_chunk_find(
     };
     let found = with_ctx(diagnostics, |ctx| ChunkIter::find(bytes, base, id, ctx, "C"));
     let Some(chunk) = found else { return false };
-    if let Some(out) = unsafe { out.as_mut() } {
-        *out = Rm2kChunk {
-            id: chunk.id,
-            offset: chunk.offset,
-            data: Rm2kBytes::new(chunk.data),
-        };
+    if !out.is_null() {
+        // SAFETY: caller contract; `write` does not read uninitialised memory.
+        unsafe {
+            out.write(Rm2kChunk {
+                id: chunk.id,
+                offset: chunk.offset,
+                data: Rm2kBytes::new(chunk.data),
+            });
+        }
     }
     true
 }
@@ -1229,12 +1389,15 @@ pub unsafe extern "C" fn rm2k_list_walker_next(
     };
     let found = with_ctx(diagnostics, |ctx| walker.next(ctx));
     let Some(item) = found else { return false };
-    if let Some(out) = unsafe { out.as_mut() } {
-        *out = Rm2kListItem {
-            id: item.id,
-            offset: item.offset,
-            body: Rm2kBytes::new(item.body),
-        };
+    if !out.is_null() {
+        // SAFETY: caller contract; `write` does not read uninitialised memory.
+        unsafe {
+            out.write(Rm2kListItem {
+                id: item.id,
+                offset: item.offset,
+                body: Rm2kBytes::new(item.body),
+            });
+        }
     }
     true
 }
@@ -1313,13 +1476,16 @@ pub unsafe extern "C" fn rm2k_command_lists_next(
     };
     let found = with_ctx(diagnostics, |ctx| lists.next(ctx));
     let Some(list) = found else { return false };
-    if let Some(out) = unsafe { out.as_mut() } {
-        *out = Rm2kCommandList {
-            owner_id: list.owner_id,
-            page_id: list.page_id,
-            offset: list.offset,
-            commands: Rm2kBytes::new(list.commands),
-        };
+    if !out.is_null() {
+        // SAFETY: caller contract; `write` does not read uninitialised memory.
+        unsafe {
+            out.write(Rm2kCommandList {
+                owner_id: list.owner_id,
+                page_id: list.page_id,
+                offset: list.offset,
+                commands: Rm2kBytes::new(list.commands),
+            });
+        }
     }
     true
 }
@@ -1362,14 +1528,17 @@ pub unsafe extern "C" fn rm2k_event_commands_next(
     };
     let found = with_ctx(diagnostics, |ctx| iter.next(ctx));
     let Some(command) = found else { return false };
-    if let Some(out) = unsafe { out.as_mut() } {
-        *out = Rm2kEventCommand {
-            code: command.code,
-            indent: command.indent,
-            param_count: command.param_count(),
-            string: Rm2kBytes::new(command.string),
-            raw_params: Rm2kBytes::new(command.raw_params()),
-        };
+    if !out.is_null() {
+        // SAFETY: caller contract; `write` does not read uninitialised memory.
+        unsafe {
+            out.write(Rm2kEventCommand {
+                code: command.code,
+                indent: command.indent,
+                param_count: command.param_count(),
+                string: Rm2kBytes::new(command.string),
+                raw_params: Rm2kBytes::new(command.raw_params()),
+            });
+        }
     }
     true
 }
@@ -1381,7 +1550,6 @@ pub unsafe extern "C" fn rm2k_event_commands_next(
 ///
 /// `command` must point to a command filled in by `rm2k_event_commands_next`, whose buffer is still
 /// alive; `out` must be writable for `capacity` values, or `NULL`.
-#[allow(clippy::cast_possible_wrap)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm2k_event_command_params(
     command: *const Rm2kEventCommand,
@@ -1415,7 +1583,6 @@ pub unsafe extern "C" fn rm2k_event_command_params(
 /// `command` must point to a command filled in by `rm2k_event_commands_next`, whose buffer
 /// is still alive; `out` must be writable or `NULL`.
 // LCF's integers are 32-bit signed but stored as unsigned varints; the bits are reinterpreted, as liblcf does.
-#[allow(clippy::cast_possible_wrap)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm2k_event_command_param(
     command: *const Rm2kEventCommand,
@@ -1434,8 +1601,9 @@ pub unsafe extern "C" fn rm2k_event_command_param(
     while left > 0 {
         let Some(value) = cursor.varint() else { return false };
         if at == index {
-            if let Some(out) = unsafe { out.as_mut() } {
-                *out = value.value as i32;
+            if !out.is_null() {
+                // SAFETY: caller contract; `write` does not read uninitialised memory.
+                unsafe { out.write(value.value as i32) };
             }
             return true;
         }
@@ -1452,6 +1620,19 @@ pub unsafe extern "C" fn rm2k_event_command_param(
 // Literals, not `= path::X`: cbindgen emits only literal consts as `#define`s, which (unlike an
 // exported `extern const`) work in a `case` label and need no `dllimport` from a Windows DLL. The
 // assertions below keep them equal to the real ids.
+/// Chunk IDs for locating event lists in a file.
+///
+/// [`rm2k_split_header`] separates the file body from the header.
+/// Pass the body and a chunk ID to [`rm2k_chunk_find`] to get a borrowed
+/// view of that field. Keep the input bytes alive while using the view.
+///
+/// ```c
+/// bool map_events(const uint8_t *bytes, size_t length, Rm2kChunk *events) {
+///     Rm2kBytes header, body;
+///     return rm2k_split_header(bytes, length, &header, &body) &&
+///            rm2k_chunk_find(body.data, body.len, 0, RM2K_CHUNK_MAP_EVENTS, NULL, events);
+/// }
+/// ```
 pub mod chunk_id {
     use rm2k::event::path;
 

@@ -1,8 +1,19 @@
-//! Which RPG Maker produced the file.
+//! Choose the game version and header to use when saving.
 //!
-//! Changes the wire format, not just metadata. Roughly 90 schema fields exist only in 2003 and are
-//! skipped when writing 2000, and a few chunks are written at their default under one engine only.
-//! Flag bundles suffer most: skipping a 2003-only flag shifts every later bit.
+//! [`Engine::from_ldb_id`] converts the database’s `system.ldb_id` into the
+//! engine to use for every file in the game. Set [`SaveOpt::preserve_header`]
+//! and pass the original header to the writer to keep a custom signature.
+//!
+//! ```
+//! use rm2k::{Engine, SaveOpt};
+//!
+//! let ldb_id = 2003; // db.system.ldb_id
+//! let engine = Engine::from_ldb_id(ldb_id);
+//! let options = SaveOpt { preserve_header: true };
+//! assert_eq!(engine, Engine::R2K3);
+//! ```
+//!
+//! Saving with [`Engine::R2K`] omits RPG Maker 2003 fields.
 
 /// The engine a file targets.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -47,5 +58,6 @@ impl Default for Engine {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SaveOpt {
     /// Keep the header bytes exactly as they were read rather than regenerating them.
+    /// An empty header falls back to the format's canonical magic.
     pub preserve_header: bool,
 }

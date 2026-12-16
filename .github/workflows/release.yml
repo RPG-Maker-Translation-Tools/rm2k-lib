@@ -45,6 +45,7 @@ jobs:
 
           - C library: [capi/README.md](https://github.com/@REPO@/blob/@TAG@/capi/README.md)
           - WASM: [wasm/README.md](https://github.com/@REPO@/blob/@TAG@/wasm/README.md)
+          - Python: [python/README.md](https://github.com/@REPO@/blob/@TAG@/python/README.md)
           - Rust crate: [README.md](https://github.com/@REPO@/blob/@TAG@/README.md)
 
           | Archive | Contents |
@@ -55,7 +56,9 @@ jobs:
           | `rm2k-x86_64-pc-windows-msvc-nostd.tar.gz` | The same Windows C library without `std` |
           | `rm2k-wasm.tar.gz` | Wasm package for `--target web` |
 
-          Each archive includes LICENSE.md. SHA256SUMS.txt lists the SHA-256 of each archive. All changes: [CHANGELOG.md](https://github.com/@REPO@/blob/@TAG@/CHANGELOG.md)
+          For standard CPython 3.10+ on x86-64, download the `win_amd64`, `manylinux_2_28_x86_64`, or `musllinux_1_2_x86_64` wheel and run `python -m pip install <downloaded-wheel.whl>`.
+
+          Each archive includes LICENSE.md and each wheel includes LICENSE.txt. SHA256SUMS.txt covers all eight assets. All changes: [CHANGELOG.md](https://github.com/@REPO@/blob/@TAG@/CHANGELOG.md)
           EOF
           sed -i "s|@REPO@|$GH_REPO|g; s|@TAG@|$TAG|g" notes.md
           gh run download "$RUN_ID" --pattern 'dist-*' --dir dist
@@ -63,5 +66,8 @@ jobs:
           find dist -name '*.tar.gz' -exec mv -t assets {} +
           archives=(assets/*.tar.gz)
           [[ "${#archives[@]}" -eq 5 && -f "${archives[0]}" ]]
-          (cd assets && sha256sum *.tar.gz > SHA256SUMS.txt)
+          wheels=(dist/dist-python-*/*.whl)
+          [[ "${#wheels[@]}" -eq 3 ]]
+          cp "${wheels[@]}" assets/
+          (cd assets && sha256sum *.tar.gz *.whl > SHA256SUMS.txt)
           gh release create "$TAG" --target "$SHA" --notes-file notes.md assets/*

@@ -1,12 +1,22 @@
-//! Codecs for the handful of types that do not fit the chunked-struct shape.
+//! Edit event commands, move routes and actor data in [`crate::rpg`] records.
 //!
-//! Fixed-layout structs with no chunk framing ([`Rect`], [`Equipment`], [`Parameters`]), and field
-//! kinds too irregular for the schema macro ([`EventCommandList`], [`MoveCommandList`],
-//! [`StrList`], [`EmptyBlock`], [`DatabaseVersion`]).
+//! [`EventCommandList`] holds the commands on an event page. Append an
+//! [`EventCommand`] to its inner vector to add a step, or use [`MoveCommandList`]
+//! for a move route. For read-only scans, see [`crate::event`].
 //!
-//! [`EventCommandList`] and [`MoveCommandList`] own what the borrowing iterators in
-//! [`crate::event`] walk, and document the framing rules. To only *read* commands, prefer those:
-//! they work in the core tier and copy nothing.
+//! This adds a Show Message command (`10110`) to a new page.
+//!
+//! ```
+//! use rm2k::{DbStr, Engine, EventCommand, LcfStruct, rpg::EventPage};
+//!
+//! let mut page = EventPage::defaults(Engine::R2K);
+//! page.event_commands.0.push(EventCommand {
+//!     code: 10110,
+//!     indent: 0,
+//!     string: DbStr::from_bytes(b"Welcome!"),
+//!     parameters: vec![],
+//! });
+//! ```
 
 use crate::{
     cursor::{Ctx, Cursor},
@@ -110,12 +120,9 @@ impl<'a> LcfField<'a> for Rect {
         let mut cur = Cursor::with_base(data, ctx.base());
         let mut out = Self::default();
         for slot in [&mut out.left, &mut out.top, &mut out.right, &mut out.bottom] {
-            match cur.u32_le() {
-                Some(v) => *slot = v,
-                None => {
-                    ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
-                    break;
-                }
+            if let Some(v) = cur.u32_le() { *slot = v; } else {
+                ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
+                break;
             }
         }
         // A short payload was reported above, and has nothing left over.
@@ -164,7 +171,12 @@ impl<'a> LcfField<'a> for Equipment {
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let mut out = Self::default();
         if data.len() != Self::SIZE as usize {
-            ctx.report(owner, id, ctx.base(), DiagKind::ShortChunk);
+            let kind = if data.len() < Self::SIZE as usize {
+                DiagKind::ShortChunk
+            } else {
+                DiagKind::TrailingBytes
+            };
+            ctx.report(owner, id, ctx.base(), kind);
             return out;
         }
         let mut cur = Cursor::new(data);
@@ -201,8 +213,9 @@ impl<'a> LcfField<'a> for Equipment {
 
 /// Six parallel stat curves, stored end to end with no separators.
 ///
-/// The payload is split six ways: each curve gets `len / 6` bytes. The encoding gives no curve
-/// length, so a payload not a multiple of twelve silently loses its tail, as in liblcf.
+/// The payload is split six ways: each curve gets `len / 6` bytes (rounded down to whole `i16`s).
+/// A payload whose length is not a multiple of twelve reports [`DiagKind::RaggedArray`] and drops
+/// the ragged tail bytes, as in liblcf.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Parameters {
     pub maxhp: Packed<i16>,
@@ -235,9 +248,10 @@ impl<'a> LcfField<'a> for Parameters {
 
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let per = data.len() / 6;
-        if data.len() % 6 != 0 {
+        if data.len() % 12 != 0 {
             ctx.report(owner, id, ctx.base(), DiagKind::RaggedArray);
         }
+        let curve_bytes = per & !1;
         let mut out = Self::default();
         for (index, slot) in [
             &mut out.maxhp,
@@ -251,7 +265,7 @@ impl<'a> LcfField<'a> for Parameters {
         .enumerate()
         {
             let start = index * per;
-            let chunk = data.get(start..start + per).unwrap_or(&[]);
+            let chunk = data.get(start..start + curve_bytes).unwrap_or(&[]);
             *slot = <Packed<i16> as LcfField>::read(chunk, ctx, owner, id);
         }
         out
@@ -325,7 +339,16 @@ impl<'a> LcfField<'a> for EventCommandList<'a> {
         let mut out = Vec::new();
         let base = ctx.base();
         let mut iter = EventCommandIter::new(data, base);
-        while let Some(cmd) = iter.next(ctx) {
+        loop {
+            if ctx.should_abort() {
+                break;
+            }
+            let Some(cmd) = iter.next(ctx) else {
+                break;
+            };
+            if ctx.should_abort() {
+                break;
+            }
             if !ctx.take_struct_bytes(size_of::<EventCommand>() as u64) {
                 let offset = base.wrapping_add((data.len() - iter.tail().len()) as u32);
                 ctx.report(owner, id, offset, DiagKind::EntryBudgetExhausted);
@@ -338,10 +361,12 @@ impl<'a> LcfField<'a> for EventCommandList<'a> {
                 parameters: cmd.params().collect(),
             });
         }
-        let tail = iter.tail();
-        if !tail.is_empty() {
-            let offset = base.wrapping_add((data.len() - tail.len()) as u32);
-            ctx.report(owner, id, offset, DiagKind::TrailingBytes);
+        if !ctx.should_abort() {
+            let tail = iter.tail();
+            if !tail.is_empty() {
+                let offset = base.wrapping_add((data.len() - tail.len()) as u32);
+                ctx.report(owner, id, offset, DiagKind::TrailingBytes);
+            }
         }
         Self(out)
     }
@@ -446,9 +471,18 @@ impl<'a> LcfField<'a> for MoveCommandList<'a> {
         let mut out = Vec::new();
         let base = ctx.base();
         let mut iter = MoveCommandIter::new(data, base);
-        while let Some(cmd) = iter.next(ctx) {
+        loop {
+            if ctx.should_abort() {
+                break;
+            }
+            let Some(cmd) = iter.next(ctx) else {
+                break;
+            };
+            if ctx.should_abort() {
+                break;
+            }
             if !ctx.take_struct_bytes(size_of::<MoveCommand>() as u64) {
-                ctx.report(owner, id, base, DiagKind::EntryBudgetExhausted);
+                ctx.report(owner, id, iter.offset(), DiagKind::EntryBudgetExhausted);
                 break;
             }
             out.push(MoveCommand {
@@ -515,7 +549,7 @@ impl<'a> LcfField<'a> for StrList<'a> {
         let mut out: Vec<DbStr<'a>> = Vec::new();
         let mut cur = Cursor::with_base(data, ctx.base());
 
-        while !cur.is_empty() {
+        while !cur.is_empty() && !ctx.should_abort() {
             let marker_offset = cur.offset();
             let Some(marker) = cur.varint64() else {
                 ctx.report(owner, id, marker_offset, DiagKind::ShortChunk);
@@ -523,6 +557,9 @@ impl<'a> LcfField<'a> for StrList<'a> {
             };
             if marker.overflow {
                 ctx.report(owner, id, marker_offset, DiagKind::BadVarint);
+                if ctx.should_abort() {
+                    break;
+                }
             }
 
             if marker.value > u64::from(u32::MAX) {

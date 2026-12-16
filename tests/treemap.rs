@@ -1,6 +1,3 @@
-//! Tests for `rm2k::rpg::TreeMap` - the hand-written root type for `LMT` files, which is not a
-//! chunk stream and so is not built from the schema macros.
-
 use rm2k::{Ctx, Cursor, Engine, NullSink, rpg::TreeMap};
 
 #[test]
@@ -35,4 +32,19 @@ fn strict_load_aborts_mid_tree_order_without_cascading() {
         err,
         rm2k::ReadError::Strict(d) if d.kind == rm2k::diag::DiagKind::BadVarint
     ));
+}
+
+#[test]
+fn truncated_tree_order_reports_short_chunk_without_phantom_zero() {
+    // 0 maps, tree_order declares 2 entries, only 1 multi-byte varint (129) fits in the remaining 2 bytes.
+    let buf = [0x00, 0x02, 0x81, 0x01];
+    let mut diag = Vec::new();
+    let mut ctx = Ctx::new(Engine::R2K, &mut diag);
+    let mut cur = Cursor::new(&buf);
+    let tree = TreeMap::read_inline(&mut cur, &mut ctx);
+    assert_eq!(tree.tree_order, vec![129]);
+    assert!(
+        diag.iter().any(|d| d.kind == rm2k::diag::DiagKind::ShortChunk),
+        "{diag:?}"
+    );
 }

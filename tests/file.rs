@@ -1,5 +1,3 @@
-//! Tests for `rm2k::file` - whole-file loading and saving (`load_database`, `save_map`, ...).
-
 use rm2k::{
     Engine, LcfStruct, ReadError, SaveOpt,
     diag::{DiagKind, Diagnostic},
@@ -60,10 +58,6 @@ fn database_and_save_omit_the_terminating_zero_but_map_does_not() {
     // The whole file is compared against its parts: the length-prefixed magic as a literal, the body
     // as written by `write_body`, then a zero for a map only. A body can legitimately end in a zero,
     // so only the full byte string says whether a terminator was appended.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-    )]
     fn expected(magic: &[u8], body: &[u8], zero: bool) -> Vec<u8> {
         let mut out = vec![magic.len() as u8];
         out.extend_from_slice(magic);
@@ -232,4 +226,28 @@ fn preserve_header_with_empty_header_writes_default_magic() {
     let mut lmt_buf = Vec::new();
     save_tree_map(&TreeMap::defaults(Engine::R2K), &mut lmt_buf, Engine::R2K, opt, b"").unwrap();
     assert_eq!(load_tree_map(&lmt_buf).unwrap().header, b"LcfMapTree");
+}
+
+#[test]
+fn overflowing_header_length_varint_reports_bad_varint() {
+    let buf = [0x80u8, 0x80, 0x80, 0x80, 0x80, 0x05, b'h', b'e', b'l', b'l', b'o'];
+    assert!(matches!(
+        load_database_with(&buf, &mut rm2k::StrictSink::new()),
+        Err(ReadError::Strict(d)) if d.kind == DiagKind::BadVarint
+    ));
+}
+
+#[test]
+fn unknown_chunk_with_id_zero_is_ignored_on_save() {
+    let mut map = rm2k::rpg::Map::defaults(Engine::R2K);
+    map.width = 42;
+    map.unknown_chunks.push(rm2k::UnknownChunk {
+        id: 0,
+        data: vec![1, 2, 3],
+        anchor: 0,
+    });
+    let bytes = rm2k::file::to_vec(|out| rm2k::file::save_map(&map, out, Engine::R2K, SaveOpt::default(), b""));
+    let back = rm2k::file::load_map(&bytes).unwrap().value;
+    assert_eq!(back.width, 42);
+    assert!(back.unknown_chunks.is_empty());
 }

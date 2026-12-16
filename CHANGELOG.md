@@ -1,3 +1,65 @@
+## 2.1.0 [Unreleased]
+
+### Added
+
+- Added Python bindings.
+
+### Changed
+
+- Typed `Skill::easyrpg_hp_type` (`SkillHpType`) with its enum newtype.
+- Typed `SavePicture::easyrpg_type` (`SavePictureEasyRpgType`) with its enum newtype.
+- Typed `SaveEventExecFrame::maniac_event_info` (`EventPageManiacEventInfo`) with its enum newtype.
+- Typed `BattlerAnimationItemSkill::pose` (`enums::BattlerAnimationPose`) with its enum newtype.
+- Avoided allocating heap defaults for `persist` fields during `body_size`/`write_body`.
+- Eliminated double allocation when deserializing `BitArray` via `serde`.
+- Avoided heap allocations for `System` and `SaveActor`/`SaveMapInfo` `Packed` defaults during sizing, writing, and budget checks.
+
+### Fixed
+
+- Fixed `wire::decode_varint` and `wire::decode_varint64` silently dropping high bits on 5-byte values above `u32::MAX` and 10-byte values above `u64::MAX` instead of setting `overflow`.
+- Fixed `SavePicture::flags` writing an empty chunk under `Engine::R2K`, which cleared all picture flags on reload.
+- Fixed `TreeMap::read_inline` bypassing `STRUCT_BUDGET` on `tree_order`.
+- Fixed `TreeMap::read_inline` pushing phantom `0` node IDs when truncated mid-list.
+- Fixed `StrictSink` aborts being ignored inside `EventCommandList`, `MoveCommandList` and `StrList` loops.
+- Fixed `StrictSink` reporting `BadVarint` when a file's header-length varint overflows.
+- Fixed `Parameters::read` emitting 6-7 duplicate `RaggedArray` diagnostics on ragged payloads.
+- Fixed `Equipment::read` reporting `ShortChunk` instead of `TrailingBytes` on overlong payloads.
+- Fixed `UnknownChunks` skipping any manually added chunk with `id == 0` on save so it cannot terminate the stream early.
+- Fixed `STRUCT_BUDGET` not counting nested structs' default heap allocations.
+- Fixed `ChunkIter::next` leaving incomplete varint header bytes unconsumed on `ShortChunk`, which caused a duplicate `TrailingBytes` diagnostic on truncated files and nested structs.
+- Fixed `LcfStruct::read_stream` skipping duplicate-chunk checks on custom `lcf_struct!` IDs `>= 256`.
+- Fixed `LcfStruct::read_stream` leaking `Ctx::base` across calls.
+
+### WASM
+
+- Added `setupDatabase` to the WASM bindings.
+- Added `saveDatabaseStream` to the WASM bindings.
+- Added `walkChunks` to the WASM bindings.
+- Added `encodeVarint` to the WASM bindings.
+- Added `decodeVarint` to the WASM bindings.
+- Fixed WASM `walkChunks` leaking `Chunk` handles.
+- Fixed WASM `walkChunks` copying payloads repeatedly by returning plain `{ id, data: Uint8Array }` objects.
+- Made `setupDatabase` convert only `actors`.
+
+### C API
+
+- Added `rm2k_map_set_page_trigger` to the C API.
+- Callers must synchronize allocator registration and panic handler changes with library use.
+- `rm2k_set_allocator` accepts one callback pair in both builds.
+- `rm2k_set_allocator` returns `false` for missing callbacks or repeat calls.
+- `rm2k_set_panic_handler(NULL)` restores the default without `std`.
+- Added `rm2k_database_setup` to the C API.
+- Added `rm2k_database_actor_final_level` to the C API.
+- Added `rm2k_database_write` to the C API.
+- Added `rm2k_map_insert_command` to the C API.
+- Added `rm2k_save_gold` to the C API.
+- Added `rm2k_save_set_gold` to the C API.
+- Added `rm2k_encode_varint` to the C API.
+- Added `rm2k_decode_varint` to the C API.
+- Fixed C API undefined behaviour when writing to uninitialized out-pointers.
+- Fixed C API undefined behaviour when passing `NULL` to `rm2k_set_allocator`/`rm2k_set_panic_handler`.
+- Fixed C API undefined behaviour when forwarding empty slices to `rm2k_database_write` callbacks.
+
 ## 2.0.0
 
 - Added `rm2k_set_panic_handler`. The `no_std` C API no longer hardcodes CPU traps on panic; without a handler, it aborts on hosted targets and spins on bare metal.

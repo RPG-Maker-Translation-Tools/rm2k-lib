@@ -2,16 +2,20 @@
 //! Whatever deserializing accepts must save for both engines, and the saved file must load. Its diagnostics are not
 //! checked: deserializing accepts an unknown chunk whose id collides with a known field's, which reloads with
 //! duplicate, short or overlong chunks, as the serde module documents.
+
 use rm2k::{
     Engine, SaveOpt, file,
     rpg::{Database, Map, Save, TreeMap},
 };
+use std::hint::black_box;
 
 const OPT: SaveOpt = SaveOpt { preserve_header: false };
 
 macro_rules! check {
     ($ty:ty, $load:path, $save:path, $data:expr) => {{
         if let Ok(value) = postcard::from_bytes::<$ty>($data) {
+            let reencoded = postcard::to_allocvec(&value).expect("deserialized value must serialize");
+            black_box(reencoded);
             for engine in [Engine::R2K, Engine::R2K3] {
                 let saved = file::to_vec(|out| $save(&value, out, engine, OPT, &[]));
                 assert!(

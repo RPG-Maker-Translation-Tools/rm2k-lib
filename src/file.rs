@@ -1,17 +1,35 @@
-//! Loading and saving whole files.
+//! Load a whole file from bytes, edit [`Loaded::value`] and write it to a [`Sink`].
 //!
-//! Every LCF file is a length-prefixed ASCII magic followed by the root struct's chunk stream:
+//! - A database (`RPG_RT.ldb`) goes through [`load_database`] and [`save_database`].
+//! - A map (`MapNNNN.lmu`) goes through [`load_map`] and [`save_map`].
+//! - The map tree (`RPG_RT.lmt`) goes through [`load_tree_map`] and [`save_tree_map`].
+//! - A saved game (`SaveNN.lsd`) goes through [`load_save`] and [`save_save`].
 //!
-//! ```text
-//! varint(len) len*u8 <chunk stream>
+//! Each loader also has a `_with` form, such as [`load_database_with`], [`load_map_with`],
+//! [`load_tree_map_with`] and [`load_save_with`].
+//!
+//! Use a plain loader when you only need the data. The `_with` variant also
+//! sends recoverable problems to a [`DiagSink`]. Both return a [`Loaded`] value
+//! with the original header alongside the parsed records.
+//!
+//! This example collects diagnostics and uses [`to_vec`] to write a database
+//! copy with its original header.
+//!
+//! ```no_run
+//! use rm2k::{Engine, SaveOpt, file};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let bytes = std::fs::read("RPG_RT.ldb")?;
+//! let mut diagnostics = Vec::new();
+//! let db = file::load_database_with(&bytes, &mut diagnostics)?;
+//! let engine = Engine::from_ldb_id(db.value.system.ldb_id);
+//! let options = SaveOpt { preserve_header: true };
+//! let output = file::to_vec(|out| file::save_database(&db.value, out, engine, options, db.header));
+//! println!("Recovered issues = {}", diagnostics.len());
+//! std::fs::write("copy.ldb", output)?;
+//! # Ok(())
+//! # }
 //! ```
-//!
-//! `Database` and `Save` omit the terminating zero id that every other chunk stream ends with.
-//! And `TreeMap` is not a chunk stream at all; see [`TreeMap`].
-//!
-//! Loading takes no [`Engine`]: no field's default actually depends on it (see the
-//! [schema docs](crate::schema) for why that is not obvious from the raw tables). Saving does
-//! need one, and [`Engine::from_ldb_id`] recovers it from a loaded database.
 
 use crate::{
     cursor::{ChunkIter, Ctx, Cursor},
@@ -34,8 +52,16 @@ use alloc::vec::Vec;
 ///
 /// [`ReadError::UnexpectedEof`] if the buffer is too short for the declared magic.
 pub fn read_magic<'a>(cur: &mut Cursor<'a>) -> Result<&'a [u8], ReadError> {
+    read_magic_checked(cur).map(|(header, _)| header)
+}
+
+fn read_magic_checked<'a>(cur: &mut Cursor<'a>) -> Result<(&'a [u8], bool), ReadError> {
     let offset = cur.offset();
-    cur.lstring().ok_or(ReadError::UnexpectedEof { offset })
+    let len = cur.varint().ok_or(ReadError::UnexpectedEof { offset })?;
+    let header = cur
+        .take(len.value as usize)
+        .ok_or(ReadError::UnexpectedEof { offset })?;
+    Ok((header, len.overflow))
 }
 
 /// What a successful load produced.
@@ -90,10 +116,16 @@ macro_rules! format_io {
             diag: &mut dyn DiagSink,
         ) -> Result<Loaded<'a, $ty<'a>>, ReadError> {
             let mut cur = Cursor::new(buf);
-            let header = read_magic(&mut cur)?;
+            let (header, len_overflow) = read_magic_checked(&mut cur)?;
 
             // The engine is irrelevant while reading; see the module docs.
             let mut ctx = Ctx::new(Engine::R2K, diag);
+            if len_overflow {
+                ctx.report(<$ty as LcfStruct>::NAME, 0, 0, DiagKind::BadVarint);
+                if let Some(diag) = ctx.latched() {
+                    return Err(ReadError::Strict(diag));
+                }
+            }
             if header != $magic {
                 ctx.report(<$ty as LcfStruct>::NAME, 0, 0, DiagKind::BadMagic);
                 if let Some(diag) = ctx.latched() {
@@ -180,9 +212,15 @@ pub fn load_tree_map(buf: &[u8]) -> Result<Loaded<'_, TreeMap<'_>>, ReadError> {
 /// [`ReadError::Strict`] if `diag` latched a problem.
 pub fn load_tree_map_with<'a>(buf: &'a [u8], diag: &mut dyn DiagSink) -> Result<Loaded<'a, TreeMap<'a>>, ReadError> {
     let mut cur = Cursor::new(buf);
-    let header = read_magic(&mut cur)?;
+    let (header, len_overflow) = read_magic_checked(&mut cur)?;
 
     let mut ctx = Ctx::new(Engine::R2K, diag);
+    if len_overflow {
+        ctx.report("TreeMap", 0, 0, DiagKind::BadVarint);
+        if let Some(diag) = ctx.latched() {
+            return Err(ReadError::Strict(diag));
+        }
+    }
     if header != wire::LMT_HEADER {
         ctx.report("TreeMap", 0, 0, DiagKind::BadMagic);
         if let Some(diag) = ctx.latched() {

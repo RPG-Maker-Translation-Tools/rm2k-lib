@@ -1,18 +1,17 @@
-//! The LCF wire codec: compressed integers and file magics.
+//! Read and write individual compressed LCF integers.
 //!
-//! Pure functions over byte slices, no cursor state; [`Cursor`](crate::cursor::Cursor) adds
-//! position tracking and diagnostics. Allocation-free, no `unsafe`.
+//! [`encode_varint`] fills a buffer and returns the number of bytes written.
+//! Pass that portion to [`decode_varint`] to read the value back. If you already
+//! have a [`Sink`], [`write_varint`] writes to it directly.
 //!
-//! # Compressed integers
+//! ```
+//! use rm2k::wire::{MAX_VARINT_LEN, decode_varint, encode_varint};
 //!
-//! LCF varints are **big-endian** base-128 with an MSB continuation bit, unlike protobuf's LEB128;
-//! an off-the-shelf varint crate decodes them wrong.
-//!
-//! A well-formed encoding is at most 5 bytes. Longer ones are malformed, but their bytes must still
-//! be consumed to keep the cursor in sync: [`decode_varint`] reads until a byte with the high bit
-//! clear, decodes to `0`, and sets `overflow` so the caller can record a
-//! [`DiagKind::BadVarint`](crate::diag::DiagKind::BadVarint). Accumulation is in a 32-bit register
-//! (`value = (value << 7) | (byte & 0x7F)`), so a maximal 5-byte encoding wraps.
+//! let mut bytes = [0; MAX_VARINT_LEN];
+//! let len = encode_varint(300, &mut bytes);
+//! let number = decode_varint(&bytes[..len]).unwrap();
+//! assert_eq!(number.value, 300);
+//! ```
 
 use crate::sink::Sink;
 
@@ -45,17 +44,19 @@ pub struct Varint {
 pub fn decode_varint(buf: &[u8]) -> Option<Varint> {
     let mut value: u32 = 0;
     let mut consumed = 0usize;
+    let mut overflow = false;
 
     loop {
         let byte = *buf.get(consumed)?;
         consumed += 1;
+        overflow |= (value >> 25) != 0;
         value = (value << 7) | u32::from(byte & 0x7F);
         if byte & 0x80 == 0 {
             break;
         }
     }
 
-    let overflow = consumed > MAX_VARINT_LEN;
+    overflow |= consumed > MAX_VARINT_LEN;
     Some(Varint {
         value: if overflow { 0 } else { value },
         consumed,
@@ -83,17 +84,19 @@ pub struct Varint64 {
 pub fn decode_varint64(buf: &[u8]) -> Option<Varint64> {
     let mut value: u64 = 0;
     let mut consumed = 0usize;
+    let mut overflow = false;
 
     loop {
         let byte = *buf.get(consumed)?;
         consumed += 1;
+        overflow |= (value >> 57) != 0;
         value = (value << 7) | u64::from(byte & 0x7F);
         if byte & 0x80 == 0 {
             break;
         }
     }
 
-    let overflow = consumed > MAX_VARINT64_LEN;
+    overflow |= consumed > MAX_VARINT64_LEN;
     Some(Varint64 {
         value: if overflow { 0 } else { value },
         consumed,

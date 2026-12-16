@@ -1,9 +1,6 @@
-//! Loaded values are independent JavaScript objects.
+#![doc = include_str!("../README.md")]
 
-// `wasm_bindgen`'s conversion of `Engine` from a JS number compares `f64`s, and no allow on the enum reaches it.
-#![allow(clippy::float_cmp)]
-
-use rm2k::Diagnostic;
+use rm2k::{Diagnostic, Setup};
 use wasm_bindgen::prelude::*;
 
 fn to_js_error(error: impl core::fmt::Display) -> JsError {
@@ -108,6 +105,8 @@ macro_rules! format_exports {
 
         $(#[$save_meta])*
         ///
+        /// For a byte-exact round trip, pass `true` as `preserve_header` with the loader's `header`.
+        ///
         /// # Errors
         ///
         /// Fails when `value` does not deserialize.
@@ -152,6 +151,163 @@ format_exports! {
     /// Writes a map tree value, as `loadTreeMap` returns it, back to bytes.
     save_tree_map as saveTreeMap,
     TreeMap
+}
+
+/// Fills in the defaults `RPG_RT` applies after loading a database, such as each actor's level cap.
+/// It changes what saving writes, so skip it for a byte-exact edit.
+///
+/// # Errors
+///
+/// Fails when `value` does not deserialize.
+#[wasm_bindgen(js_name = setupDatabase)]
+pub fn setup_database(value: &JsValue, engine: Engine) -> Result<JsValue, JsError> {
+    if !value.is_object() || value.is_null() {
+        return Err(JsError::new("expected a database object"));
+    }
+    let actors_key = JsValue::from_str("actors");
+    let actors_val = js_sys::Reflect::get(value, &actors_key).map_err(|err| JsError::new(&format!("{err:?}")))?;
+    let mut actors: Vec<rm2k::rpg::Actor<'static>> = serde_wasm_bindgen::from_value(actors_val).map_err(to_js_error)?;
+    let engine: rm2k::Engine = engine.into();
+    for actor in &mut actors {
+        actor.setup(engine);
+    }
+    let updated_actors = serde_wasm_bindgen::to_value(&actors).map_err(to_js_error)?;
+    let out = js_sys::Object::assign(&js_sys::Object::new(), value.unchecked_ref());
+    js_sys::Reflect::set(&out, &actors_key, &updated_actors).map_err(|err| JsError::new(&format!("{err:?}")))?;
+    Ok(out.into())
+}
+
+/// Bytes gathered before each call to a `saveDatabaseStream` callback.
+const STREAM_CHUNK: usize = 0x10000;
+
+struct CallbackSink<'a> {
+    write: &'a js_sys::Function,
+    buffer: Vec<u8>,
+}
+
+impl CallbackSink<'_> {
+    fn flush(&mut self) -> Result<(), JsValue> {
+        if !self.buffer.is_empty() {
+            self.write
+                .call1(&JsValue::NULL, &js_sys::Uint8Array::from(self.buffer.as_slice()))?;
+            self.buffer.clear();
+        }
+        Ok(())
+    }
+}
+
+impl rm2k::Sink for CallbackSink<'_> {
+    type Error = JsValue;
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        if self.buffer.len() + bytes.len() >= STREAM_CHUNK {
+            self.flush()?;
+        }
+        if bytes.len() >= STREAM_CHUNK {
+            self.write.call1(&JsValue::NULL, &js_sys::Uint8Array::from(bytes))?;
+        } else {
+            self.buffer.extend_from_slice(bytes);
+        }
+        Ok(())
+    }
+}
+
+/// Writes a database like `saveDatabase`, but passes the bytes to `write` as `Uint8Array` chunks
+/// instead of returning one array.
+///
+/// # Errors
+///
+/// Fails when `value` does not deserialize, and with whatever `write` throws.
+#[wasm_bindgen(js_name = saveDatabaseStream)]
+pub fn save_database_stream(
+    value: JsValue,
+    engine: Engine,
+    preserve_header: bool,
+    header: &[u8],
+    write: &js_sys::Function,
+) -> Result<(), JsValue> {
+    let value: rm2k::rpg::Database<'static> = serde_wasm_bindgen::from_value(value).map_err(to_js_error)?;
+    let mut sink = CallbackSink {
+        write,
+        buffer: Vec::with_capacity(STREAM_CHUNK),
+    };
+    let opt = rm2k::SaveOpt { preserve_header };
+    rm2k::file::save_database(&value, &mut sink, engine.into(), opt, header)?;
+    sink.flush()
+}
+
+/// A file's header and top-level fields (`{ id, data: Uint8Array }[]`).
+#[wasm_bindgen]
+pub struct Chunks {
+    header: js_sys::Uint8Array,
+    fields: js_sys::Array,
+}
+
+#[wasm_bindgen]
+impl Chunks {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn header(&self) -> js_sys::Uint8Array {
+        self.header.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn fields(&self) -> js_sys::Array {
+        self.fields.clone()
+    }
+}
+
+/// Lists the top-level fields of a database, map or save without loading it into a model.
+///
+/// # Errors
+///
+/// Fails when `bytes` is too short to hold the file's header.
+#[wasm_bindgen(js_name = walkChunks)]
+pub fn walk_chunks(bytes: &[u8]) -> Result<Chunks, JsError> {
+    let mut cursor = rm2k::Cursor::new(bytes);
+    let header = cursor.lstring().ok_or_else(|| JsError::new("Missing header"))?;
+    let header = js_sys::Uint8Array::from(header);
+    let mut sink = rm2k::NullSink;
+    let mut ctx = rm2k::Ctx::new(rm2k::Engine::R2K, &mut sink);
+    let mut chunks = rm2k::ChunkIter::from_cursor(cursor);
+    let fields = js_sys::Array::new();
+    let id_key = JsValue::from_str("id");
+    let data_key = JsValue::from_str("data");
+    while let Some(chunk) = chunks.next(&mut ctx, "root") {
+        let entry = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&entry, &id_key, &JsValue::from(chunk.id));
+        let _ = js_sys::Reflect::set(&entry, &data_key, &js_sys::Uint8Array::from(chunk.data));
+        fields.push(&entry);
+    }
+    Ok(Chunks { header, fields })
+}
+
+/// The compressed integer LCF stores every chunk id and length as.
+#[wasm_bindgen(js_name = encodeVarint)]
+#[must_use]
+pub fn encode_varint(value: u32) -> Vec<u8> {
+    let mut bytes = [0; rm2k::wire::MAX_VARINT_LEN];
+    let len = rm2k::wire::encode_varint(value, &mut bytes);
+    bytes[..len].to_vec()
+}
+
+/// A compressed integer read by `decodeVarint`, and the bytes it took.
+#[wasm_bindgen]
+pub struct Varint {
+    pub value: u32,
+    pub consumed: usize,
+}
+
+/// Reads the compressed integer at the start of `bytes`, or `undefined` when they end inside it. A
+/// value too large for 32 bits reads as `0`.
+#[wasm_bindgen(js_name = decodeVarint)]
+#[must_use]
+pub fn decode_varint(bytes: &[u8]) -> Option<Varint> {
+    rm2k::wire::decode_varint(bytes).map(|read| Varint {
+        value: read.value,
+        consumed: read.consumed,
+    })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

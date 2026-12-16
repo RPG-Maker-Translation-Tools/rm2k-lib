@@ -1,6 +1,19 @@
-//! `LSD` structures.
-
-#![allow(clippy::struct_excessive_bools)]
+//! Saved game state in `SaveNN.lsd`.
+//!
+//! [`load_save`](crate::file::load_save) reads a [`Save`]. Use `title` for the
+//! slot preview and `party_location` for the party’s map ID and coordinates.
+//! After editing, call [`save_save`](crate::file::save_save) with the engine
+//! from the game’s database.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let bytes = std::fs::read("Save01.lsd")?;
+//! let save = rm2k::file::load_save(&bytes)?.value;
+//! let party = &save.party_location;
+//! println!("Map {} at ({}, {})", party.map_id, party.position_x, party.position_y);
+//! # Ok(())
+//! # }
+//! ```
 
 use super::{enums::*, *};
 use crate::{
@@ -178,7 +191,7 @@ lcf_struct! {
         0x18 spritesheet_play_once: bool = false, is2k3,
         0x19 map_layer: SavePictureMapLayer = SavePictureMapLayer(7),
         0x1A battle_layer: SavePictureBattleLayer = SavePictureBattleLayer(0),
-        0x1B flags: SavePictureFlags = SavePictureFlags { erase_on_map_change: true, affected_by_flash: true, affected_by_shake: true, ..SavePictureFlags::DEFAULT },
+        0x1B flags: SavePictureFlags = SavePictureFlags { erase_on_map_change: true, affected_by_flash: true, affected_by_shake: true, ..SavePictureFlags::DEFAULT }, is2k3,
         0x1F finish_x: f64 = 0.0,
         0x20 finish_y: f64 = 0.0,
         0x21 finish_magnify: i32 = 100,
@@ -194,7 +207,7 @@ lcf_struct! {
         0x35 current_waver: i32 = 0,
         0xC8 easyrpg_flip: SavePictureEasyRpgFlip = SavePictureEasyRpgFlip(0), is2k3,
         0xC9 easyrpg_blend_mode: i32 = 0, is2k3,
-        0xCA easyrpg_type: i32 = 0, is2k3,
+        0xCA easyrpg_type: SavePictureEasyRpgType = SavePictureEasyRpgType(0), is2k3,
         0x0A maniac_current_magnify_height: f64 = 100.0,
         0x1C maniac_image_data: Packed<u8>,
         0x24 maniac_finish_magnify_height: i32 = 100,
@@ -330,6 +343,9 @@ lcf_struct! {
 
 lcf_strings!(SaveVehicleLocation<'a> { sprite_name, orig_sprite_name });
 
+const SAVE_ACTOR_EQUIPPED_DEFAULT: [i16; 5] = [0; 5];
+const SAVE_ACTOR_BATTLE_COMMANDS_DEFAULT: [i32; 7] = [-1; 7];
+
 lcf_struct! {
     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     #[cfg_attr(feature = "serde", serde(bound(deserialize = "")))]
@@ -350,10 +366,10 @@ lcf_struct! {
         0x2B spirit_mod: i32 = 0,
         0x2C agility_mod: i32 = 0,
         0x34 skills: Packed<i16>, count_persist = 0x33, persist,
-        0x3D equipped: Packed<i16> = Packed(alloc::vec![0i16; 5]), persist,
+        0x3D equipped: Packed<i16> = &SAVE_ACTOR_EQUIPPED_DEFAULT[..], persist,
         0x47 current_hp: i32 = -1,
         0x48 current_sp: i32 = -1,
-        0x50 battle_commands: Packed<i32> = Packed(alloc::vec![-1i32; 7]), persist, is2k3,
+        0x50 battle_commands: Packed<i32> = &SAVE_ACTOR_BATTLE_COMMANDS_DEFAULT[..], persist, is2k3,
         0x52 status: Packed<i16>, count = 0x51, persist,
         0x53 changed_battle_commands: bool = false,
         0x5A class_id: i32 = -1,
@@ -413,7 +429,7 @@ lcf_struct! {
         0x0C event_id: i32 = 0,
         0x0D triggered_by_decision_key: bool = false,
         0x16 subcommand_path: Packed<u8>, size = 0x15, persist,
-        0x0E maniac_event_info: i32 = 0,
+        0x0E maniac_event_info: EventPageManiacEventInfo = EventPageManiacEventInfo(0),
         0x0F maniac_event_id: i32 = 0,
         0x10 maniac_event_page_id: i32 = 0,
         0x11 maniac_loop_info_size: i32 = 0,
@@ -513,6 +529,16 @@ lcf_struct! {
 
 lcf_strings!(SaveMapEvent<'a> { sprite_name });
 
+const SAVE_MAP_INFO_TILES_DEFAULT: [u8; 144] = {
+    let mut bytes = [0u8; 144];
+    let mut i = 0;
+    while i < 144 {
+        bytes[i] = i as u8;
+        i += 1;
+    }
+    bytes
+};
+
 lcf_struct! {
     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     #[cfg_attr(feature = "serde", serde(bound(deserialize = "")))]
@@ -522,8 +548,8 @@ lcf_struct! {
         0x03 encounter_steps: i32 = -1,
         0x05 chipset_id: i32 = 0,
         0x0B events: List<SaveMapEvent<'a>>, persist,
-        0x15 lower_tiles: Packed<u8> = Packed(alloc::vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143]), persist,
-        0x16 upper_tiles: Packed<u8> = Packed(alloc::vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143]), persist,
+        0x15 lower_tiles: Packed<u8> = &SAVE_MAP_INFO_TILES_DEFAULT[..], persist,
+        0x16 upper_tiles: Packed<u8> = &SAVE_MAP_INFO_TILES_DEFAULT[..], persist,
         0x20 parallax_name: DbStr<'a>,
         0x21 parallax_horz: bool = false,
         0x22 parallax_vert: bool = false,
