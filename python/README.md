@@ -25,7 +25,7 @@ See the [examples](examples/README.md) and [tests](tests/README.md) for commands
 
 ### Edit a database
 
-`Database.load(data, strict=True)` rejects malformed records. Names are bytes in the game’s encoding. Edit the model and call `db.dump(output, db.engine, preserve_header=True)` with a binary writer. Catch `Rm2kError` for LCF failures.
+`Database.load(data, strict=True)` rejects malformed records. Names are bytes in the game’s encoding. Edit the model and call `db.dump(output, db.engine, preserve_header=True)` with a binary writer. Catch `Rm2kError` for LCF failures. A database saves for its own engine by default; maps, map trees and saves require one.
 
 ### Edit maps and saves
 

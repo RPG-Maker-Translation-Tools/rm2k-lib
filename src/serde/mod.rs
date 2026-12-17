@@ -372,43 +372,25 @@ via_remote_de! {
     TreeMap<'_> => plain::TreeMapDef::deserialize,
 }
 
-impl<'de> Deserialize<'de> for Parameters {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let out = plain::ParametersDef::deserialize(deserializer)?;
-        let len = out.maxhp.len();
-        // The file stores no curve lengths: a reader splits the payload six ways.
-        if [&out.maxsp, &out.attack, &out.defense, &out.spirit, &out.agility]
-            .iter()
-            .any(|curve| curve.len() != len)
-        {
-            return Err(serde::de::Error::custom("parameter curves must have equal lengths"));
-        }
-        Ok(out)
-    }
+/// Deserialize through the remote definition, then apply the type's `validate`.
+macro_rules! validated {
+    ($($ty:ty => $def:path),* $(,)?) => {
+        $(
+            impl<'de> Deserialize<'de> for $ty {
+                fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                    let out = $def(deserializer)?;
+                    out.validate().map_err(serde::de::Error::custom)?;
+                    Ok(out)
+                }
+            }
+        )*
+    };
 }
 
-impl<'de> Deserialize<'de> for EventCommand<'_> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let out = plain::EventCommandDef::deserialize(deserializer)?;
-        if out.code == 0 {
-            return Err(serde::de::Error::custom("event command code 0 would end the list"));
-        }
-        Ok(out)
-    }
-}
-
-impl<'de> Deserialize<'de> for MoveCommand<'_> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let out = plain::MoveCommandDef::deserialize(deserializer)?;
-        let params = [out.parameter_a, out.parameter_b, out.parameter_c];
-        // Writing drops whatever the code does not carry.
-        if (!out.has_string() && !out.string.is_empty()) || params[out.int_count()..].iter().any(|&p| p != 0) {
-            return Err(serde::de::Error::custom(
-                "move command has an operand its code does not carry",
-            ));
-        }
-        Ok(out)
-    }
+validated! {
+    Parameters => plain::ParametersDef::deserialize,
+    EventCommand<'_> => plain::EventCommandDef::deserialize,
+    MoveCommand<'_> => plain::MoveCommandDef::deserialize,
 }
 
 #[cfg(test)]

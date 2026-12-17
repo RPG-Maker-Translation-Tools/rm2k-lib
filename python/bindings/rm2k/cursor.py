@@ -8,9 +8,6 @@ from . import _native
 from .diag import Context, DiagKind, StrictError, UnexpectedEof
 from .wire import Varint
 
-STRUCT_BUDGET = 1 << 26
-DIAG_BUDGET = 1 << 16
-
 
 def signed(value):
     return value - (1 << 32) if value >= 1 << 31 else value

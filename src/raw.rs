@@ -120,7 +120,9 @@ impl<'a> LcfField<'a> for Rect {
         let mut cur = Cursor::with_base(data, ctx.base());
         let mut out = Self::default();
         for slot in [&mut out.left, &mut out.top, &mut out.right, &mut out.bottom] {
-            if let Some(v) = cur.u32_le() { *slot = v; } else {
+            if let Some(v) = cur.u32_le() {
+                *slot = v;
+            } else {
                 ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
                 break;
             }
@@ -227,6 +229,19 @@ pub struct Parameters {
 }
 
 impl Parameters {
+    /// Rejects curves of unequal length: the file stores none, so a reader splits the payload six ways.
+    ///
+    /// # Errors
+    ///
+    /// A message naming the broken rule.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let len = self.maxhp.len();
+        if self.curves().iter().any(|curve| curve.len() != len) {
+            return Err("parameter curves must have equal lengths");
+        }
+        Ok(())
+    }
+
     /// The six curves, in wire order.
     const fn curves(&self) -> [&Packed<i16>; 6] {
         [
@@ -300,6 +315,18 @@ pub struct EventCommand<'a> {
 }
 
 impl EventCommand<'_> {
+    /// Rejects code `0`, which would end the list.
+    ///
+    /// # Errors
+    ///
+    /// A message naming the broken rule.
+    pub const fn validate(&self) -> Result<(), &'static str> {
+        if self.code == 0 {
+            return Err("event command code 0 would end the list");
+        }
+        Ok(())
+    }
+
     fn wire_len(&self) -> u32 {
         crate::event::event_command_len(self.code, self.indent, self.string.len(), &self.parameters)
     }
@@ -339,17 +366,12 @@ impl<'a> LcfField<'a> for EventCommandList<'a> {
         let mut out = Vec::new();
         let base = ctx.base();
         let mut iter = EventCommandIter::new(data, base);
-        loop {
+        while let Some(cmd) = iter.next(ctx) {
             if ctx.should_abort() {
                 break;
             }
-            let Some(cmd) = iter.next(ctx) else {
-                break;
-            };
-            if ctx.should_abort() {
-                break;
-            }
-            if !ctx.take_struct_bytes(size_of::<EventCommand>() as u64) {
+            // The parameters are heap-allocated, four bytes each for at least one byte of file.
+            if !ctx.take_struct_bytes(size_of::<EventCommand>() as u64 + 4 * u64::from(cmd.param_count())) {
                 let offset = base.wrapping_add((data.len() - iter.tail().len()) as u32);
                 ctx.report(owner, id, offset, DiagKind::EntryBudgetExhausted);
                 return Self(out);
@@ -405,8 +427,21 @@ pub struct MoveCommand<'a> {
 }
 
 impl MoveCommand<'_> {
+    /// Rejects an operand the code does not carry, which writing would drop.
+    ///
+    /// # Errors
+    ///
+    /// A message naming the broken rule.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let params = [self.parameter_a, self.parameter_b, self.parameter_c];
+        if (!self.has_string() && !self.string.is_empty()) || params[self.int_count()..].iter().any(|&p| p != 0) {
+            return Err("move command has an operand its code does not carry");
+        }
+        Ok(())
+    }
+
     /// How many integer operands this command's code carries.
-    pub(crate) const fn int_count(&self) -> usize {
+    const fn int_count(&self) -> usize {
         match self.code {
             move_code::SWITCH_ON | move_code::SWITCH_OFF | move_code::CHANGE_GRAPHIC => 1,
             move_code::PLAY_SOUND_EFFECT => 3,
@@ -415,7 +450,7 @@ impl MoveCommand<'_> {
     }
 
     /// Whether this command's code carries a string operand.
-    pub(crate) const fn has_string(&self) -> bool {
+    const fn has_string(&self) -> bool {
         matches!(self.code, move_code::CHANGE_GRAPHIC | move_code::PLAY_SOUND_EFFECT)
     }
 
@@ -471,13 +506,7 @@ impl<'a> LcfField<'a> for MoveCommandList<'a> {
         let mut out = Vec::new();
         let base = ctx.base();
         let mut iter = MoveCommandIter::new(data, base);
-        loop {
-            if ctx.should_abort() {
-                break;
-            }
-            let Some(cmd) = iter.next(ctx) else {
-                break;
-            };
+        while let Some(cmd) = iter.next(ctx) {
             if ctx.should_abort() {
                 break;
             }

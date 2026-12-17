@@ -53,6 +53,38 @@ unsafe impl GlobalAlloc for HostAllocator {
         core::ptr::null_mut()
     }
 
+    // Without a registered host the blocks are System's, so System can grow or zero them in place; the
+    // default would allocate, copy and free.
+    #[cfg(feature = "std")]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Registration is complete before any allocator use.
+        if unsafe { CALLBACKS.0 }.is_none() {
+            return unsafe { System.alloc_zeroed(layout) };
+        }
+        let block = unsafe { self.alloc(layout) };
+        if !block.is_null() {
+            unsafe { core::ptr::write_bytes(block, 0, layout.size()) };
+        }
+        block
+    }
+
+    #[cfg(feature = "std")]
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: Registration is complete before any allocator use.
+        if unsafe { CALLBACKS.0 }.is_none() {
+            return unsafe { System.realloc(block, layout, new_size) };
+        }
+        // SAFETY: The caller guarantees `new_size` is valid for `layout.align()`.
+        let grown = unsafe { self.alloc(Layout::from_size_align_unchecked(new_size, layout.align())) };
+        if !grown.is_null() {
+            unsafe {
+                core::ptr::copy_nonoverlapping(block, grown, layout.size().min(new_size));
+                self.dealloc(block, layout);
+            }
+        }
+        grown
+    }
+
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         // SAFETY: The callback pair cannot change while allocations are live.
         let free = unsafe { CALLBACKS.1 };

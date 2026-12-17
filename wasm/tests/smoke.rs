@@ -116,6 +116,11 @@ fn setup_database_resolves_actor_defaults_and_rejects_invalid_values() {
     let reparsed = file::load_database(&round_tripped).unwrap().value;
     assert_eq!(reparsed.actors[0].final_level, 99);
 
+    // The wasm entry point only converts the actors, so it must keep agreeing with the whole-database setup.
+    let mut expected = file::load_database(&bytes).unwrap().value;
+    rm2k::Setup::setup(&mut expected, Engine::R2K3);
+    assert_eq!(reparsed, expected);
+
     assert!(rm2k_wasm::setup_database(&JsValue::from_f64(1.0), rm2k_wasm::Engine::R2K).is_err());
 }
 
@@ -158,6 +163,10 @@ fn walk_chunks_and_varints_handle_valid_and_edge_inputs() {
 
     assert!(rm2k_wasm::walk_chunks(&[]).is_err());
     assert!(rm2k_wasm::walk_chunks(&[0x05]).is_err());
+
+    let reports = |input: &[u8]| js_sys::Array::from(&rm2k_wasm::walk_chunks(input).unwrap().diagnostics()).length();
+    assert_eq!(reports(&bytes), 0);
+    assert_eq!(reports(&bytes[..bytes.len() - 1]), 1);
 
     let encoded = rm2k_wasm::encode_varint(300);
     assert_eq!(encoded, [0x82, 0x2C]);

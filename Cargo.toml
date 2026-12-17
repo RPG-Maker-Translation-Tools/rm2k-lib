@@ -39,6 +39,11 @@ repository = "https://github.com/RPG-Maker-Translation-Tools/rm2k-lib"
 homepage = "https://crates.io/crates/rm2k-lib"
 
 [workspace.lints.clippy]
+assert_is_empty = "allow"
+wildcard_imports = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
@@ -125,6 +130,10 @@ required-features = ["alloc"]
 name = "golden"
 required-features = ["alloc"]
 
+[[test]]
+name = "golden_2003"
+required-features = ["alloc"]
+
 [[example]]
 name = "basic"
 required-features = ["std"]
@@ -173,7 +182,6 @@ required-features = ["std"]
 name = "to_json"
 required-features = ["std", "serde"]
 
-# The `no_std` C build needs abort-on-panic, and the panic handler in capi/src/lib.rs aborts anyway.
 [profile.dev]
 panic = "abort"
 

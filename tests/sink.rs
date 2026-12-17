@@ -82,3 +82,25 @@ fn io_sink_propagates_write_errors() {
         rm2k::file::save_tree_map(&tree, &mut sink, rm2k::Engine::R2K, rm2k::SaveOpt::default(), b"").unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
 }
+
+#[cfg(feature = "alloc")]
+#[test]
+fn chunked_sink_batches_small_writes_and_passes_big_ones_through() {
+    use rm2k::{ChunkedSink, Sink};
+    use std::convert::Infallible;
+
+    let mut calls: Vec<usize> = Vec::new();
+    let mut sink = ChunkedSink::new(|chunk: &[u8]| -> Result<(), Infallible> {
+        calls.push(chunk.len());
+        Ok(())
+    });
+    for _ in 0..10 {
+        sink.write(&[1; 3]).unwrap();
+    }
+    assert!(sink.finish().is_ok());
+    sink.write(&vec![2; 0x10000]).unwrap();
+    sink.write(&[3]).unwrap();
+    sink.finish().unwrap();
+    drop(sink);
+    assert_eq!(calls, [30, 0x10000, 1]);
+}

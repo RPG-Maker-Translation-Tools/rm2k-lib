@@ -32,8 +32,8 @@
 //! For databases, see [`CommandLists::in_common_events`] and [`CommandLists::in_battle_events`].
 
 use crate::{
-    cursor::{ChunkIter, Ctx, Cursor, ListWalker},
-    diag::DiagKind,
+    cursor::{Chunk, ChunkIter, Ctx, Cursor, ListItem, ListWalker},
+    diag::{DiagKind, NullSink},
     wire,
 };
 
@@ -452,6 +452,11 @@ impl<'a> CommandListAt<'a> {
     }
 }
 
+/// Look a chunk up in an element the [`ListWalker`] has already walked, and so already reported on.
+fn find_walked<'a>(item: &ListItem<'a>, id: u32, ctx: &Ctx<'_>) -> Option<Chunk<'a>> {
+    item.find(id, &mut Ctx::new(ctx.engine, &mut NullSink), "")
+}
+
 /// Which nesting shape a root's command lists have.
 #[derive(Clone, Copy, Debug)]
 enum Shape {
@@ -561,7 +566,7 @@ impl<'a> CommandLists<'a> {
                     let Shape::Paged { commands, .. } = self.shape else {
                         unreachable!("inner walker only exists for a paged shape")
                     };
-                    if let Some(chunk) = page.find(commands, ctx, self.name) {
+                    if let Some(chunk) = find_walked(&page, commands, ctx) {
                         return Some(CommandListAt {
                             owner_id: self.owner_id,
                             page_id: page.id,
@@ -579,7 +584,7 @@ impl<'a> CommandLists<'a> {
 
             match self.shape {
                 Shape::Flat { commands, .. } => {
-                    if let Some(chunk) = owner.find(commands, ctx, self.name) {
+                    if let Some(chunk) = find_walked(&owner, commands, ctx) {
                         return Some(CommandListAt {
                             owner_id: owner.id,
                             page_id: 0,
@@ -589,7 +594,7 @@ impl<'a> CommandLists<'a> {
                     }
                 }
                 Shape::Paged { pages, .. } => {
-                    if let Some(chunk) = owner.find(pages, ctx, self.name) {
+                    if let Some(chunk) = find_walked(&owner, pages, ctx) {
                         self.inner = Some(ListWalker::new(chunk.data, chunk.offset, ctx, self.name));
                     }
                 }

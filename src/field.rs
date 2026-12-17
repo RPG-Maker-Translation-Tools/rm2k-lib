@@ -454,44 +454,27 @@ impl PackedPrim for u8 {
     }
 }
 
-impl PackedPrim for i16 {
-    const SIZE: usize = 2;
-    #[inline]
-    fn decode(bytes: &[u8]) -> Self {
-        Self::from_le_bytes([bytes[0], bytes[1]])
-    }
-    #[inline]
-    fn encode(self, out: &mut [u8; 8]) -> usize {
-        out[..2].copy_from_slice(&self.to_le_bytes());
-        2
-    }
+/// Generate a `PackedPrim` for a multi-byte integer, stored little-endian.
+macro_rules! impl_packed_prim {
+    ($($ty:ty),*) => {$(
+        impl PackedPrim for $ty {
+            const SIZE: usize = size_of::<$ty>();
+            #[inline]
+            fn decode(bytes: &[u8]) -> Self {
+                let mut raw = [0; size_of::<$ty>()];
+                raw.copy_from_slice(&bytes[..size_of::<$ty>()]);
+                Self::from_le_bytes(raw)
+            }
+            #[inline]
+            fn encode(self, out: &mut [u8; 8]) -> usize {
+                out[..size_of::<$ty>()].copy_from_slice(&self.to_le_bytes());
+                size_of::<$ty>()
+            }
+        }
+    )*};
 }
 
-impl PackedPrim for i32 {
-    const SIZE: usize = 4;
-    #[inline]
-    fn decode(bytes: &[u8]) -> Self {
-        Self::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-    }
-    #[inline]
-    fn encode(self, out: &mut [u8; 8]) -> usize {
-        out[..4].copy_from_slice(&self.to_le_bytes());
-        4
-    }
-}
-
-impl PackedPrim for u32 {
-    const SIZE: usize = 4;
-    #[inline]
-    fn decode(bytes: &[u8]) -> Self {
-        Self::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-    }
-    #[inline]
-    fn encode(self, out: &mut [u8; 8]) -> usize {
-        out[..4].copy_from_slice(&self.to_le_bytes());
-        4
-    }
-}
+impl_packed_prim!(i16, i32, u32);
 
 /// A raw packed array of a fixed-width primitive.
 ///
@@ -516,15 +499,10 @@ impl<'a, T: PackedPrim> LcfField<'a> for Packed<T> {
     }
 
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-        let count = data.len() / T::SIZE;
         if data.len() % T::SIZE != 0 {
             ctx.report(owner, id, ctx.base(), DiagKind::RaggedArray);
         }
-        let mut out = Vec::with_capacity(count);
-        for i in 0..count {
-            out.push(T::decode(&data[i * T::SIZE..]));
-        }
-        Self(out)
+        Self(data.chunks_exact(T::SIZE).map(T::decode).collect())
     }
 
     #[inline]
@@ -543,10 +521,21 @@ impl<'a, T: PackedPrim> LcfField<'a> for Packed<T> {
     }
 
     fn write<S: Sink>(&self, sink: &mut S, _engine: Engine) -> Result<(), S::Error> {
-        let mut buf = [0u8; 8];
+        // Batched so the sink sees one call per 512 bytes, not one per element.
+        let mut buf = [0u8; 520];
+        let mut len = 0;
         for &value in &self.0 {
-            let n = value.encode(&mut buf);
-            sink.write(&buf[..n])?;
+            let mut one = [0u8; 8];
+            let n = value.encode(&mut one);
+            buf[len..len + n].copy_from_slice(&one[..n]);
+            len += n;
+            if len >= 512 {
+                sink.write(&buf[..len])?;
+                len = 0;
+            }
+        }
+        if len > 0 {
+            sink.write(&buf[..len])?;
         }
         Ok(())
     }
@@ -646,7 +635,8 @@ pub trait LcfStruct<'a>: Sized {
 
     /// Encoded length of the struct's body, excluding any terminating zero.
     ///
-    /// Derived from [`write_body`](LcfStruct::write_body) rather than generated separately.
+    /// This default counts what [`write_body`](LcfStruct::write_body) emits. The schema macro overrides it with
+    /// its own sizing, which avoids re-walking nested structs, so the two must change together.
     fn body_size(&self, engine: Engine) -> u32 {
         let mut counter = crate::sink::CountSink::new();
         // `CountSink::Error` is `Infallible`, so this cannot fail.
@@ -860,8 +850,8 @@ impl<'a, T: LcfIndexed<'a>> LcfField<'a> for List<T> {
         let mut cur = Cursor::with_base(data, ctx.base());
         let declared = cur.clone().varint().map_or(0, |v| v.value as i32);
         let out = Self::read_inline(&mut cur, ctx, owner, id);
-        // A list cut short has already reported why.
-        if out.len() as i64 >= i64::from(declared) {
+        // A list cut short, or a negative count, has already reported why.
+        if declared >= 0 && out.len() as i64 >= i64::from(declared) {
             check_consumed(&cur, ctx, owner, id);
         }
         out
@@ -924,6 +914,7 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for UnindexedList<T> {
 
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let mut cur = Cursor::with_base(data, ctx.base());
+        let negative = cur.clone().varint().is_some_and(|v| (v.value as i32) < 0);
         let count = cur.count(ctx, owner, id);
         let cost = element_cost::<T>(ctx.engine);
 
@@ -951,8 +942,8 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for UnindexedList<T> {
             }
         }
 
-        // A list cut short has already reported why.
-        if out.len() >= count {
+        // A list cut short, or a negative count, has already reported why.
+        if !negative && out.len() >= count {
             check_consumed(&cur, ctx, owner, id);
         }
         out.shrink_to_fit();

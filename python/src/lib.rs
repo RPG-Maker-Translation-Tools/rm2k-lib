@@ -102,9 +102,6 @@ impl Context {
     fn drain(&mut self) -> Vec<Report> {
         self.events.borrow_mut().events.drain(..).map(report).collect()
     }
-    const fn base(&self) -> u32 {
-        self.inner.base()
-    }
 }
 
 #[pyfunction]
@@ -131,6 +128,21 @@ fn decode(data: &[u8], pos: usize, wide: bool) -> Option<(u64, usize, bool)> {
     }
 }
 
+#[pyfunction]
+fn varint_len(value: u64, wide: bool) -> PyResult<u32> {
+    if wide {
+        Ok(wire::varint64_len(value))
+    } else {
+        let value = u32::try_from(value).map_err(|_| PyOverflowError::new_err("value out of range for u32"))?;
+        Ok(wire::varint_len(value))
+    }
+}
+
+#[pyfunction]
+fn max_final_level(value: u8) -> PyResult<i32> {
+    Ok(rm2k::setup::max_final_level(engine(value)?))
+}
+
 #[pymodule(name = "_native")]
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Context>()?;
@@ -142,6 +154,14 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "diag_kinds",
         rm2k::DiagKind::ALL.map(|kind| (format!("{kind:?}"), kind.as_str())),
     )?;
+    m.add("GAP_BASE", rm2k::raw::GAP_BASE)?;
+    m.add("EQUIPMENT_SIZE", rm2k::raw::Equipment::SIZE)?;
+    // What one unknown chunk costs the struct budget; custom records are charged the same.
+    m.add("ELEMENT_COST", size_of::<rm2k::UnknownChunk>())?;
+    m.add_function(wrap_pyfunction!(varint_len, m)?)?;
+    m.add_function(wrap_pyfunction!(max_final_level, m)?)?;
+    m.add("DIAG_BUDGET", rm2k::cursor::DIAG_BUDGET)?;
+    m.add("STRUCT_BUDGET", rm2k::cursor::STRUCT_BUDGET)?;
     m.add_function(wrap_pyfunction!(model::codec, m)?)?;
     m.add_function(wrap_pyfunction!(encode, m)?)?;
     m.add_function(wrap_pyfunction!(decode, m)?)?;

@@ -43,7 +43,7 @@ Set the action trigger and switch condition with `rm2k_map_set_page_trigger`, th
 
 ### Inspect chunks and stream output
 
-Advance an initialized iterator with `rm2k_chunk_iter_next`. For event text, [scan command lists](examples/dump_text.c) with `rm2k_command_lists_next`. See [walking chunks](examples/walk_chunks.c) and [building a record](examples/custom_record.c).
+Initialize an iterator with its `_init` function before advancing it with `rm2k_chunk_iter_next`; zero-filled memory is not an initialized iterator. A failed `_init` returns `false` and leaves an empty iterator. For event text, [scan command lists](examples/dump_text.c) with `rm2k_command_lists_next`. See [walking chunks](examples/walk_chunks.c) and [building a record](examples/custom_record.c).
 
 Pass a write callback to `rm2k_database_write` to serialize directly to a file. See [streaming a database](examples/stream_save.c).
 

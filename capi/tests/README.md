@@ -8,7 +8,7 @@ Run commands from the repository root.
 cargo test --locked -p rm2k-capi --lib
 ```
 
-To run `c_api.c`, build the static library and generate its header with [cbindgen](https://github.com/mozilla/cbindgen).
+To run `c_api.c`, build the static library and generate its header with [cbindgen](https://github.com/mozilla/cbindgen), which expands the file-type macro (`parse.expand` in `capi/cbindgen.toml`) and so needs a nightly toolchain.
 
 ```sh
 cargo build --locked -p rm2k-capi

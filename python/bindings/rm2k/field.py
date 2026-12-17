@@ -1,5 +1,5 @@
 """Field payload codecs and unknown chunk placement."""
-from .diag import Context, Engine
+from .diag import Context, Engine, shared
 from .wire import encode_varint
 
 
@@ -8,7 +8,7 @@ class Codec:
         self.name = kind if isinstance(kind, str) else kind.__name__
 
     def defaults(self, engine=Engine.R2K):
-        return Context(engine)._codec(self.name, "defaults")
+        return shared(engine)._codec(self.name, "defaults")
 
     def read(self, data, *, ctx=None, engine=Engine.R2K, owner="Field", id=0):
         return (ctx or Context(engine))._codec(self.name, "read", data=data, id=id, owner=owner)
@@ -21,19 +21,16 @@ class Codec:
         return result
 
     def write(self, value, engine=Engine.R2K):
-        return Context(engine)._codec(self.name, "write", value)
+        return shared(engine)._codec(self.name, "write", value)
 
     def size(self, value, engine=Engine.R2K):
-        return Context(engine)._codec(self.name, "size", value)
+        return shared(engine)._codec(self.name, "size", value)
 
     def differs(self, value, other):
-        return Context()._codec(self.name, "differs", value, other)
+        return shared()._codec(self.name, "differs", value, other)
 
     def element_count(self, value):
-        return Context()._codec(self.name, "count", value)
-
-    def heap_bytes(self, value):
-        return Context()._codec(self.name, "heap", value)
+        return shared()._codec(self.name, "count", value)
 
 
 def packed(kind):
@@ -70,19 +67,8 @@ def chunk(id, data):
 
 
 class UnknownChunks(list):
-    def total_size(self):
-        from .wire import varint_len
-        return sum(varint_len(c.id) + varint_len(len(c.data)) + len(c.data) for c in self)
-
     def plan_write(self, fields):
         slots = {0: bytearray(), **{id: bytearray() for id in fields}, None: bytearray()}
         for item in self:
             slots.get(item.anchor, slots[None]).extend(chunk(item.id, item.data))
         return slots
-
-    def write_anchored(self, anchor):
-        return b"".join(chunk(c.id, c.data) for c in self if c.anchor == anchor)
-
-    def write_unmatched(self, fields):
-        known = set(fields)
-        return b"".join(chunk(c.id, c.data) for c in self if c.anchor and c.anchor not in known)

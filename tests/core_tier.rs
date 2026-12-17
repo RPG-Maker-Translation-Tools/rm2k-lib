@@ -43,7 +43,7 @@ fn map_with_events() -> Vec<u8> {
     body
 }
 
-fn walk<'a>(mut lists: CommandLists<'a>, ctx: &mut Ctx<'_>) -> Vec<(i32, i32, i32, Vec<u8>)> {
+fn walk(mut lists: CommandLists<'_>, ctx: &mut Ctx<'_>) -> Vec<(i32, i32, i32, Vec<u8>)> {
     let mut out = Vec::new();
     while let Some(list) = lists.next(ctx) {
         let mut commands = list.commands();

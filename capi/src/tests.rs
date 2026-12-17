@@ -68,6 +68,22 @@ fn null_and_empty_inputs_are_errors() {
 }
 
 #[test]
+fn a_failed_init_leaves_an_iterator_that_reads_nothing() {
+    let mut iter = MaybeUninit::<Rm2kChunkIter>::uninit();
+    // A NULL pointer with a non-zero length is an invalid buffer.
+    assert!(!unsafe { rm2k_chunk_iter_init(iter.as_mut_ptr(), ptr::null(), 4, 0) });
+    assert!(!unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), ptr::null_mut(), ptr::null_mut()) });
+
+    let mut commands = MaybeUninit::<Rm2kEventCommands>::uninit();
+    assert!(!unsafe { rm2k_event_commands_init(commands.as_mut_ptr(), ptr::null(), 4, 0) });
+    assert!(!unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), ptr::null_mut(), ptr::null_mut()) });
+
+    let mut lists = MaybeUninit::<Rm2kCommandLists>::uninit();
+    assert!(!unsafe { rm2k_command_lists_init(lists.as_mut_ptr(), 9, ptr::null(), 0, 0, ptr::null_mut()) });
+    assert!(!unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), ptr::null_mut(), ptr::null_mut()) });
+}
+
+#[test]
 fn null_handles_are_harmless() {
     unsafe {
         rm2k_database_free(ptr::null_mut());
@@ -205,6 +221,40 @@ fn kind_names_are_static_and_unknown_codes_are_unknown_chunks() {
 
     let unknown = unsafe { CStr::from_ptr(rm2k_diagnostic_kind_name(u8::MAX)) };
     assert_eq!(unknown.to_str(), Ok(DiagKind::UnknownChunk.as_str()));
+}
+
+#[test]
+fn every_kind_name_matches_its_diag_kind() {
+    for kind in DiagKind::ALL {
+        let name = unsafe { CStr::from_ptr(rm2k_diagnostic_kind_name(diag_kind_index(kind))) };
+        assert_eq!(name.to_str(), Ok(kind.as_str()));
+    }
+}
+
+#[test]
+fn a_spent_budget_fails_the_load_with_or_without_a_collector() {
+    // A million empty events, each two bytes, exceed the struct budget.
+    let mut payload = Vec::new();
+    let count = 1_000_000u32;
+    let mut buf = [0u8; MAX_VARINT_LEN];
+    let len = rm2k::wire::encode_varint(count, &mut buf);
+    payload.extend_from_slice(&buf[..len]);
+    for _ in 0..count {
+        payload.extend_from_slice(&[1, 0]);
+    }
+    let mut file = b"\x0aLcfMapUnit\x51".to_vec();
+    let len = rm2k::wire::encode_varint(payload.len() as u32, &mut buf);
+    file.extend_from_slice(&buf[..len]);
+    file.extend_from_slice(&payload);
+    file.push(0);
+
+    for collector in [ptr::null_mut(), rm2k_diagnostics_new()] {
+        let mut err = Rm2kError::Ok;
+        let handle = unsafe { rm2k_map_load(file.as_ptr(), file.len(), collector, &raw mut err) };
+        assert!(handle.is_null());
+        assert_eq!(err, Rm2kError::Strict);
+        unsafe { rm2k_diagnostics_free(collector) };
+    }
 }
 
 #[test]

@@ -37,15 +37,11 @@ def decode_varint64(data) -> Varint | None:
 
 
 def varint_len(value: int) -> int:
-    if not 0 <= value < 1 << 32:
-        raise OverflowError(value)
-    return max(1, (value.bit_length() + 6) // 7)
+    return _native.varint_len(value, False)
 
 
 def varint64_len(value: int) -> int:
-    if not 0 <= value < 1 << 64:
-        raise OverflowError(value)
-    return max(1, (value.bit_length() + 6) // 7)
+    return _native.varint_len(value, True)
 
 
 def write_varint(stream, value):

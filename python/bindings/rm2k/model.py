@@ -7,7 +7,7 @@ from enum import IntEnum
 from typing import TypeVar
 
 from . import _native
-from .diag import Context, Engine, UnexpectedEof
+from .diag import Context, Engine, UnexpectedEof, shared
 from .sink import write_all
 
 
@@ -99,7 +99,7 @@ class Model:
 
     @classmethod
     def defaults(cls: type[T], engine=Engine.R2K) -> T:
-        return Context(engine)._codec(cls._rpg_name(), "defaults")
+        return shared(engine)._codec(cls._rpg_name(), "defaults")
 
     def __eq__(self, other):
         return type(self) is type(other) and all(
@@ -140,20 +140,21 @@ class Record(Model):
         return value
 
     def apply_chunk(self, id, data, *, ctx=None, engine=Engine.R2K):
-        updated, anchor = (ctx or Context(engine))._codec(type(self)._rpg_name(), "apply", self, data=data, id=id)
-        if anchor is not None:
-            self._replace(updated)
+        # A field chunk replaces its field whole, so a blank record stands in for this one.
+        updated, anchor = (ctx or Context(engine))._codec(
+            type(self)._rpg_name(), "apply", self.defaults(engine), data=data, id=id
+        )
+        # A companion chunk anchors to its sibling and changes nothing.
+        if anchor == id:
+            key = self._ids[id]
+            setattr(self, key, getattr(updated, key))
         return anchor
 
     def write_body(self, engine=Engine.R2K) -> bytes:
-        return Context(engine)._codec(type(self)._rpg_name(), "body", self)
+        return shared(engine)._codec(type(self)._rpg_name(), "body", self)
 
     def body_size(self, engine=Engine.R2K) -> int:
-        return Context(engine)._codec(type(self)._rpg_name(), "body_size", self)
-
-    @classmethod
-    def default_heap_bytes(cls, engine=Engine.R2K) -> int:
-        return Context(engine)._codec(cls._rpg_name(), "default_heap")
+        return shared(engine)._codec(type(self)._rpg_name(), "body_size", self)
 
 
 class File(Model):
@@ -178,19 +179,26 @@ class File(Model):
         value.dropped = ctx.dropped
         return value
 
-    def dumps(self, engine=Engine.R2K, *, preserve_header=False) -> bytes:
-        """Serialize for `engine`; only a database records which one it is. `preserve_header` writes the original
-        header instead of the standard one."""
-        return _native.save(type(self)._rpg_name(), self, engine, self.header if preserve_header else b"", None, False)
+    def _save(self, engine, preserve_header, stream, measure):
+        if engine is None:
+            engine = getattr(self, "engine", None)
+            if engine is None:
+                raise TypeError("engine is required: only a database records which one it is")
+        header = self.header if preserve_header else b""
+        return _native.save(type(self)._rpg_name(), self, engine, header, stream, measure)
 
-    def dump(self, stream, engine=Engine.R2K, *, preserve_header=False) -> int:
+    def dumps(self, engine=None, *, preserve_header=False) -> bytes:
+        """Serialize for `engine`. A database defaults to its own; every other file needs it, since writing
+        for 2000 drops the 2003 fields. `preserve_header` writes the original header instead of the standard one."""
+        return self._save(engine, preserve_header, None, False)
+
+    def dump(self, stream, engine=None, *, preserve_header=False) -> int:
         """`dumps` into a binary stream without building the whole output. A failing stream leaves it partial, so
         write a new file before replacing valuable data."""
-        return _native.save(type(self)._rpg_name(), self, engine, self.header if preserve_header else b"",
-                            lambda data: write_all(stream, data), False)
+        return self._save(engine, preserve_header, lambda data: write_all(stream, data), False)
 
-    def encoded_size(self, engine=Engine.R2K, *, preserve_header=False) -> int:
-        return _native.save(type(self)._rpg_name(), self, engine, self.header if preserve_header else b"", None, True)
+    def encoded_size(self, engine=None, *, preserve_header=False) -> int:
+        return self._save(engine, preserve_header, None, True)
 
 
 class FileRecord(File, Record):

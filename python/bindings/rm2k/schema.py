@@ -2,7 +2,7 @@
 from copy import deepcopy
 from dataclasses import dataclass
 
-from .cursor import ChunkIter, Cursor, STRUCT_BUDGET
+from .cursor import ChunkIter, Cursor
 from .diag import Context, DiagKind, Engine
 from .field import (
     Codec, UnknownChunks, bit_array, boolean, chunk, database_version, db_str,
@@ -37,7 +37,7 @@ class Record:
     """Base of a custom record: declare `Field`s, and pass `indexed=True` for one stored with an ID. Use a record
     class as a nested field codec, `ListCodec` for a list and `Codec` for a built-in record. A custom codec
     supplies `defaults(engine)`, `read(data, *, ctx, owner, id)` and `write(value, engine)`, optionally
-    `differs`, plus `element_count` and `size` for companion fields."""
+    `differs`, plus `element_count` for count companion fields. `ctx.base` is where `data` sits in the file."""
     indexed = False
 
     def __init_subclass__(cls, *, indexed=False):
@@ -92,15 +92,22 @@ class Record:
         value = cls(engine=ctx.engine)
         seen = set()
         anchor = 0
+        dropped = False
         chunks = ChunkIter(cur, ctx=ctx, owner=cls.__name__)
         for item in chunks:
-            matched = value.apply_chunk(item.id, item.data, ctx=ctx)
+            previous, ctx._base = ctx._base, item.offset
+            try:
+                matched = value.apply_chunk(item.id, item.data, ctx=ctx)
+            finally:
+                ctx._base = previous
             if matched is None:
-                if len(value.unknown_chunks) >= STRUCT_BUDGET // 32:
+                if ctx._take_element():
+                    ctx.report(cls.__name__, item.id, item.offset, DiagKind.UnknownChunk)
+                    value.unknown_chunks.append(UnknownChunk(item.id, bytes(item.data), anchor))
+                elif not dropped:
+                    # Reported once per record, like the built-in loader.
                     ctx.report(cls.__name__, item.id, item.offset, DiagKind.EntryBudgetExhausted)
-                    break
-                ctx.report(cls.__name__, item.id, item.offset, DiagKind.UnknownChunk)
-                value.unknown_chunks.append(UnknownChunk(item.id, bytes(item.data), anchor))
+                    dropped = True
             else:
                 anchor = matched
                 if item.id in seen:
@@ -157,7 +164,7 @@ class Record:
 
     @classmethod
     def read(cls, data, *, ctx, owner, id):
-        cur = Cursor(data, ctx=ctx)
+        cur = Cursor(data, ctx.base, ctx=ctx)
         result, terminated = cls._read_stream(cur, ctx=ctx)
         if not terminated:
             ctx.report(owner, id, cur.offset, DiagKind.ShortChunk)
@@ -177,7 +184,7 @@ class ListCodec:
         return []
 
     def read(self, data, *, ctx, owner, id):
-        cur = Cursor(data, ctx=ctx)
+        cur = Cursor(data, ctx.base, ctx=ctx)
         offset = cur.offset
         count = cur.varint_lenient(owner, id)
         result = []
@@ -187,7 +194,7 @@ class ListCodec:
             if not cur:
                 ctx.report(owner, id, cur.offset, DiagKind.ShortChunk)
                 break
-            if len(result) >= STRUCT_BUDGET // 32:
+            if not ctx._take_element():
                 ctx.report(owner, id, cur.offset, DiagKind.EntryBudgetExhausted)
                 break
             index = cur.varint_lenient(owner, id) if self.record.indexed else None
@@ -208,9 +215,6 @@ class ListCodec:
                 out.extend(i32.write(value.id))
             out.extend(value.write(engine))
         return bytes(out)
-
-    def size(self, values, engine):
-        return len(self.write(values, engine))
 
     element_count = staticmethod(len)
 
@@ -240,9 +244,9 @@ class Flags:
         size = (len(self.names) + 7) // 8
         bits = int.from_bytes(data[:size], "little")
         if bits >> len(self.names):
-            ctx.report(owner, id, size - 1, DiagKind.LossyValue)
+            ctx.report(owner, id, ctx.base + size - 1, DiagKind.LossyValue)
         if len(data) > size:
-            ctx.report(owner, id, size, DiagKind.TrailingBytes)
+            ctx.report(owner, id, ctx.base + size, DiagKind.TrailingBytes)
         return {key: bool(bits & (1 << i)) for i, key in enumerate(self.names)}
 
     def write(self, value, engine=Engine.R2K):

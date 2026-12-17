@@ -1,12 +1,5 @@
 #![cfg_attr(any(feature = "alloc", not(doctest)), doc = include_str!("../README.md"))]
 #![cfg_attr(not(test), no_std)]
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::wildcard_imports
-)]
-
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
@@ -53,4 +46,6 @@ pub use raw::{
 };
 #[cfg(feature = "alloc")]
 pub use setup::Setup;
+#[cfg(feature = "alloc")]
+pub use sink::ChunkedSink;
 pub use sink::{CountSink, Sink};

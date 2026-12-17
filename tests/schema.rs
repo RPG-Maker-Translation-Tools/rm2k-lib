@@ -305,8 +305,6 @@ fn nested_struct_field_round_trips() {
     assert_eq!(Holder::read_stream(&mut chunks, &mut ctx), holder);
 }
 
-
-
 fn read_flags(data: &[u8]) -> CondFlags {
     let mut sink = NullSink;
     let mut ctx = Ctx::new(Engine::R2K, &mut sink);
@@ -368,8 +366,6 @@ fn r2k_output_drops_the_2k3_flags_and_shrinks_to_one_byte() {
     assert_eq!(out, vec![0b0000_0001]);
 }
 
-
-
 #[test]
 fn unknown_enum_values_survive_a_round_trip() {
     // A real Rust `enum` would have to reject or lose this; the newtype keeps it exactly.
@@ -380,8 +376,6 @@ fn unknown_enum_values_survive_a_round_trip() {
     let mut ctx = Ctx::new(Engine::R2K, &mut sink);
     assert_eq!(<ActorCondition as LcfField>::read(&out, &mut ctx, "T", 1), value);
 }
-
-
 
 /// `id`, `len`, payload - one chunk, hand-built.
 fn chunk(id: u8, payload: &[u8]) -> Vec<u8> {
@@ -615,4 +609,31 @@ fn high_chunk_ids_detect_duplicates_and_restore_ctx_base() {
     assert_eq!(diag.len(), 1);
     assert_eq!(diag[0].kind, DiagKind::DuplicateChunk);
     assert_eq!(diag[0].chunk_id, 0x100);
+}
+
+lcf_flags! {
+    struct Middle {
+        first,
+        only_2003 is2k3,
+        last,
+    }
+}
+
+#[test]
+fn a_skipped_flag_keeps_its_bit_position() {
+    let all = Middle {
+        first: true,
+        only_2003: true,
+        last: true,
+    };
+    for (engine, expected) in [(Engine::R2K, 0b101u8), (Engine::R2K3, 0b111)] {
+        let mut out = Vec::new();
+        all.write(&mut out, engine).unwrap();
+        assert_eq!(out, [expected]);
+        assert_eq!(all.lcf_size(engine), 1);
+    }
+    let mut sink = NullSink;
+    let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+    let read = Middle::read(&[0b101], &mut ctx, "Middle", 1);
+    assert_eq!((read.first, read.only_2003, read.last), (true, false, true));
 }

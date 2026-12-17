@@ -37,6 +37,7 @@ use crate::{
 pub struct Ctx<'d> {
     pub engine: Engine,
     diag: &'d mut dyn DiagSink,
+    budget_hit: Option<Diagnostic>,
     reports_left: u32,
     #[cfg(feature = "alloc")]
     budget: Budget,
@@ -54,7 +55,7 @@ pub const ENTRY_BUDGET: u64 = 1 << 20;
 /// Most memory, in bytes, one load may take for struct-list elements, event and move commands and
 /// unknown chunks: 64 MiB.
 ///
-/// Each is charged its inline `size_of`, plus what a list element's schema defaults allocate, so a crafted file cannot turn a byte or two into tens or
+/// Each is charged its inline `size_of`, plus what a list element's schema defaults allocate or an event command's parameters take, so a crafted file cannot turn a byte or two into tens or
 /// hundreds of bytes each without limit. Real files sit far below it.
 pub const STRUCT_BUDGET: u64 = 1 << 26;
 
@@ -76,6 +77,7 @@ impl<'d> Ctx<'d> {
         Self {
             engine,
             diag,
+            budget_hit: None,
             reports_left: DIAG_BUDGET,
             #[cfg(feature = "alloc")]
             budget: Budget {
@@ -138,6 +140,16 @@ impl<'d> Ctx<'d> {
     /// Record a recoverable problem, up to [`DIAG_BUDGET`] of them.
     #[inline]
     pub fn report(&mut self, struct_name: &'static str, chunk_id: u32, offset: u32, kind: DiagKind) {
+        // Callers report this kind only after a budget refused data, unlike the substitution below, which
+        // drops nothing but later diagnostics.
+        if kind == DiagKind::EntryBudgetExhausted && self.budget_hit.is_none() {
+            self.budget_hit = Some(Diagnostic {
+                offset,
+                chunk_id,
+                struct_name,
+                kind,
+            });
+        }
         let kind = match self.reports_left {
             0 => return,
             1 => DiagKind::EntryBudgetExhausted,
@@ -150,6 +162,14 @@ impl<'d> Ctx<'d> {
             struct_name,
             kind,
         });
+    }
+
+    /// The first report of data dropped because a load budget ran out, if any. Unlike the final
+    /// [`DIAG_BUDGET`] diagnostic, it means the loaded value is missing something.
+    #[must_use]
+    #[inline]
+    pub const fn budget_hit(&self) -> Option<Diagnostic> {
+        self.budget_hit
     }
 
     /// Whether the sink has asked parsing to stop (strict mode).
@@ -230,7 +250,7 @@ impl<'a> Cursor<'a> {
     #[inline]
     pub fn remaining(&self) -> &'a [u8] {
         // `pos` never exceeds `buf.len()`: every advance goes through a checked `take`.
-        self.buf.get(self.pos..).unwrap_or(&[])
+        &self.buf[self.pos..]
     }
 
     /// How many bytes are left.
@@ -581,7 +601,9 @@ impl<'a> ChunkIter<'a> {
         };
 
         let offset = self.cur.offset();
-        let data = if let Some(data) = self.cur.take(len) { data } else {
+        let data = if let Some(data) = self.cur.take(len) {
+            data
+        } else {
             ctx.report(struct_name, id, offset, DiagKind::ChunkOverrun);
             self.done = true;
             self.cur.take_rest()

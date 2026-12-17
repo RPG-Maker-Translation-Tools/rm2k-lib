@@ -13,7 +13,7 @@
 //! assert_eq!(out.as_slice(), &[0x81, 0x00]);
 //! ```
 //!
-//! Other destinations include [`CountSink`] for sizing, `Vec<u8>` with `alloc` and `IoSink` with `std`.
+//! Other destinations include [`CountSink`] for sizing, `Vec<u8>` and [`ChunkedSink`] with `alloc`, and `IoSink` with `std`.
 
 use crate::error::WriteError;
 
@@ -132,6 +132,61 @@ impl Sink for alloc::vec::Vec<u8> {
     fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
         self.extend_from_slice(bytes);
         Ok(())
+    }
+}
+
+/// Gathers bytes and hands them to a callback in chunks of about [`CHUNK`] bytes, so a costly callback
+/// (a C function, a JS call) is not made once per tiny write. Call [`finish`](Self::finish) afterwards.
+#[cfg(feature = "alloc")]
+#[derive(Debug)]
+pub struct ChunkedSink<F> {
+    emit: F,
+    buf: alloc::vec::Vec<u8>,
+}
+
+/// Bytes [`ChunkedSink`] gathers before calling its callback.
+#[cfg(feature = "alloc")]
+pub const CHUNK: usize = 0x10000;
+
+#[cfg(feature = "alloc")]
+impl<E, F: FnMut(&[u8]) -> Result<(), E>> ChunkedSink<F> {
+    /// A sink that passes its bytes to `emit`.
+    #[must_use]
+    pub const fn new(emit: F) -> Self {
+        Self {
+            emit,
+            buf: alloc::vec::Vec::new(),
+        }
+    }
+
+    /// Passes on whatever is still gathered.
+    ///
+    /// # Errors
+    ///
+    /// The callback's error.
+    pub fn finish(&mut self) -> Result<(), E> {
+        if !self.buf.is_empty() {
+            (self.emit)(&self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<E, F: FnMut(&[u8]) -> Result<(), E>> Sink for ChunkedSink<F> {
+    type Error = E;
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), E> {
+        if self.buf.len() + bytes.len() >= CHUNK {
+            self.finish()?;
+        }
+        if bytes.len() >= CHUNK {
+            (self.emit)(bytes)
+        } else {
+            self.buf.extend_from_slice(bytes);
+            Ok(())
+        }
     }
 }
 

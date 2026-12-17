@@ -5,17 +5,19 @@
 //! pointers and lengths they lend out.
 
 use rm2k_capi::{
-    RM2K_DIAG_UNKNOWN_CHUNK, Rm2kBytes, Rm2kChunk, Rm2kChunkIter, Rm2kCommandList, Rm2kCommandLists, Rm2kDbList,
-    Rm2kDiagnostic, Rm2kDiagnostics, Rm2kEngine, Rm2kError, Rm2kEventCommand, Rm2kEventCommands, Rm2kEventScope,
-    Rm2kListItem, Rm2kListWalker, Rm2kNamed, rm2k_buffer_free, rm2k_chunk_find, rm2k_chunk_iter_init,
-    rm2k_chunk_iter_next, rm2k_command_lists_init, rm2k_command_lists_next, rm2k_database_engine, rm2k_database_free,
-    rm2k_database_header, rm2k_database_list_get, rm2k_database_list_len, rm2k_database_load, rm2k_database_save,
-    rm2k_database_setup, rm2k_database_write, rm2k_decode_varint, rm2k_diagnostic_kind_name, rm2k_diagnostics_count,
-    rm2k_diagnostics_free, rm2k_diagnostics_get, rm2k_diagnostics_new, rm2k_event_command_param,
+    RM2K_DIAG_UNKNOWN_CHUNK, RM2K_MAX_VARINT_LEN, Rm2kBytes, Rm2kChunk, Rm2kChunkIter, Rm2kCommandList,
+    Rm2kCommandLists, Rm2kDbList, Rm2kDiagnostic, Rm2kDiagnostics, Rm2kEngine, Rm2kError, Rm2kEventCommand,
+    Rm2kEventCommands, Rm2kEventScope, Rm2kListItem, Rm2kListWalker, Rm2kNamed, rm2k_buffer_free, rm2k_chunk_find,
+    rm2k_chunk_iter_init, rm2k_chunk_iter_next, rm2k_command_lists_init, rm2k_command_lists_next,
+    rm2k_database_actor_final_level, rm2k_database_engine, rm2k_database_free, rm2k_database_header,
+    rm2k_database_list_get, rm2k_database_list_len, rm2k_database_load, rm2k_database_save, rm2k_database_setup,
+    rm2k_database_write, rm2k_decode_varint, rm2k_diagnostic_kind_name, rm2k_diagnostics_count, rm2k_diagnostics_free,
+    rm2k_diagnostics_get, rm2k_diagnostics_new, rm2k_encode_varint, rm2k_event_command_param,
     rm2k_event_command_params, rm2k_event_commands_init, rm2k_event_commands_next, rm2k_list_walker_init,
     rm2k_list_walker_next, rm2k_map_free, rm2k_map_header, rm2k_map_insert_command, rm2k_map_load, rm2k_map_save,
-    rm2k_save_free, rm2k_save_gold, rm2k_save_header, rm2k_save_load, rm2k_save_save, rm2k_save_set_gold,
-    rm2k_split_header, rm2k_tree_map_free, rm2k_tree_map_header, rm2k_tree_map_load, rm2k_tree_map_save,
+    rm2k_map_set_page_trigger, rm2k_save_free, rm2k_save_gold, rm2k_save_header, rm2k_save_load, rm2k_save_save,
+    rm2k_save_set_gold, rm2k_split_header, rm2k_tree_map_free, rm2k_tree_map_header, rm2k_tree_map_load,
+    rm2k_tree_map_save,
 };
 use std::{ffi::c_void, hint::black_box, ptr, slice};
 
@@ -213,12 +215,23 @@ fn main() {
     afl::fuzz!(|data: &[u8]| run(data));
 }
 
+#[allow(clippy::too_many_lines)]
 fn run(data: &[u8]) {
     let diag = rm2k_diagnostics_new();
 
     let mut varint = 0u32;
     black_box(unsafe { rm2k_decode_varint(data.as_ptr(), data.len(), &raw mut varint) });
     black_box(varint);
+    let mut encoded = [0u8; RM2K_MAX_VARINT_LEN];
+    let written = unsafe { rm2k_encode_varint(varint, encoded.as_mut_ptr()) };
+    assert!(written > 0);
+    let mut decoded = u32::MAX;
+    assert_eq!(
+        unsafe { rm2k_decode_varint(encoded.as_ptr(), written, &raw mut decoded) },
+        written,
+        "encoded varint must decode to its own length"
+    );
+    assert_eq!(decoded, varint, "varint round trip");
 
     round_trip!(
         rm2k_database_load,
@@ -268,6 +281,13 @@ fn run(data: &[u8]) {
             });
             black_box(written);
             assert!(unsafe { rm2k_database_setup(database, engine as u8) });
+            let mut level = 0i32;
+            let actors = unsafe { rm2k_database_list_len(database, Rm2kDbList::Actors as u8) };
+            for index in 0..=actors {
+                let found = unsafe { rm2k_database_actor_final_level(database, index, &raw mut level) };
+                assert_eq!(found, index < actors);
+            }
+            black_box(level);
         }
     );
     round_trip!(
@@ -277,6 +297,7 @@ fn run(data: &[u8]) {
         rm2k_map_free,
         data,
         |map| {
+            black_box(unsafe { rm2k_map_set_page_trigger(map, 0, 0, 1, 1) });
             let params = [1i32, 2];
             black_box(unsafe {
                 rm2k_map_insert_command(map, 0, 0, 0, 10110, 0, b"hi".as_ptr(), 2, params.as_ptr(), params.len())

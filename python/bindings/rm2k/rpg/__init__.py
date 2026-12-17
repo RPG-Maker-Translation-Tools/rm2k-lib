@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from array import array
+from .. import _native
 from ..diag import Context, Engine
 from ..model import BitArray, Command, FileRecord, Model, OpenEnum, Record, TreeMapBase, UnknownChunk
 
@@ -25,7 +26,7 @@ class Equipment(Model):
     armor_id: int
     helmet_id: int
     accessory_id: int
-    SIZE = 10
+    SIZE = _native.EQUIPMENT_SIZE
 
 
 class Parameters(Model):
@@ -919,6 +920,7 @@ class Learning(Record):
     level: int
     skill_id: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'level', 0x02: 'skill_id'}
 
 
 class Actor(Record):
@@ -967,8 +969,9 @@ class Actor(Record):
     easyrpg_dual_attack: bool
     easyrpg_attack_all: bool
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'title', 0x03: 'character_name', 0x04: 'character_index', 0x05: 'transparent', 0x07: 'initial_level', 0x08: 'final_level', 0x09: 'critical_hit', 0x0A: 'critical_hit_chance', 0x0F: 'face_name', 0x10: 'face_index', 0x15: 'two_weapon', 0x16: 'lock_equipment', 0x17: 'auto_battle', 0x18: 'super_guard', 0x1F: 'parameters', 0x29: 'exp_base', 0x2A: 'exp_inflation', 0x2B: 'exp_correction', 0x33: 'initial_equipment', 0x38: 'unarmed_animation', 0x39: 'class_id', 0x3B: 'battle_x', 0x3C: 'battle_y', 0x3E: 'battler_animation', 0x3F: 'skills', 0x42: 'rename_skill', 0x43: 'skill_name', 0x48: 'state_ranks', 0x4A: 'attribute_ranks', 0x50: 'battle_commands', 0xC9: 'easyrpg_actorai', 0xCA: 'easyrpg_prevent_critical', 0xCB: 'easyrpg_raise_evasion', 0xCC: 'easyrpg_immune_to_attribute_downshifts', 0xCD: 'easyrpg_ignore_evasion', 0xCE: 'easyrpg_unarmed_hit', 0xD0: 'easyrpg_unarmed_state_set', 0xD1: 'easyrpg_unarmed_state_chance', 0xD3: 'easyrpg_unarmed_attribute_set', 0xD4: 'easyrpg_dual_attack', 0xD5: 'easyrpg_attack_all'}
 
-    def setup(self, engine=Engine.R2K):
+    def setup(self, engine):
         updated = Context(engine)._codec('Actor', 'setup', self)
         self.final_level = updated.final_level
         self.exp_base = updated.exp_base
@@ -985,6 +988,7 @@ class Sound(Record):
     tempo: int
     balance: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x03: 'volume', 0x04: 'tempo', 0x05: 'balance'}
 Sound._strings = ('name',)
 
 
@@ -1000,6 +1004,7 @@ class AnimationTiming(Record):
     flash_power: int
     screen_shake: AnimationTimingScreenShake
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'frame', 0x02: 'se', 0x03: 'flash_scope', 0x04: 'flash_red', 0x05: 'flash_green', 0x06: 'flash_blue', 0x07: 'flash_power', 0x08: 'screen_shake'}
 
 
 class AnimationCellData(Record):
@@ -1016,6 +1021,7 @@ class AnimationCellData(Record):
     tone_gray: int
     transparency: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'valid', 0x02: 'cell_id', 0x03: 'x', 0x04: 'y', 0x05: 'zoom', 0x06: 'tone_red', 0x07: 'tone_green', 0x08: 'tone_blue', 0x09: 'tone_gray', 0x0A: 'transparency'}
 
 
 class AnimationFrame(Record):
@@ -1023,6 +1029,7 @@ class AnimationFrame(Record):
     id: int
     cells: list[AnimationCellData]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'cells'}
 
 
 class Animation(Record):
@@ -1036,6 +1043,7 @@ class Animation(Record):
     position: AnimationPosition
     frames: list[AnimationFrame]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'animation_name', 0x03: 'large', 0x06: 'timings', 0x09: 'scope', 0x0A: 'position', 0x0C: 'frames'}
 Animation._strings = ('name', 'animation_name',)
 
 
@@ -1050,6 +1058,7 @@ class Attribute(Record):
     d_rate: int
     e_rate: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'type', 0x0B: 'a_rate', 0x0C: 'b_rate', 0x0D: 'c_rate', 0x0E: 'd_rate', 0x0F: 'e_rate'}
 Attribute._strings = ('name',)
 
 
@@ -1059,6 +1068,7 @@ class BattleCommand(Record):
     name: bytes
     type: BattleCommandType
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'type'}
 BattleCommand._strings = ('name',)
 
 
@@ -1086,6 +1096,7 @@ class BattleCommands(Record):
     easyrpg_fixed_actor_facing_direction: int
     easyrpg_fixed_enemy_facing_direction: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x02: 'placement', 0x04: 'death_handler_unused', 0x06: 'row', 0x07: 'battle_type', 0x09: 'unused_display_normal_parameters', 0x0A: 'commands', 0x0F: 'death_handler', 0x10: 'death_event', 0x14: 'window_size', 0x18: 'transparency', 0x19: 'death_teleport', 0x1A: 'death_teleport_id', 0x1B: 'death_teleport_x', 0x1C: 'death_teleport_y', 0x1D: 'death_teleport_face', 0xC8: 'easyrpg_default_atb_mode', 0xC9: 'easyrpg_enable_battle_row_command', 0xCA: 'easyrpg_sequential_order', 0xCB: 'easyrpg_disable_row_feature', 0xCC: 'easyrpg_fixed_actor_facing_direction', 0xCD: 'easyrpg_fixed_enemy_facing_direction'}
 
 
 class BattlerAnimation(Record):
@@ -1096,6 +1107,7 @@ class BattlerAnimation(Record):
     poses: list[BattlerAnimationPose]
     weapons: list[BattlerAnimationWeapon]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'speed', 0x0A: 'poses', 0x0B: 'weapons'}
 BattlerAnimation._strings = ('name',)
 
 
@@ -1114,6 +1126,7 @@ class BattlerAnimationItemSkill(Record):
     battle_animation_id: int
     pose: BattlerAnimationPoseEnum
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x02: 'unknown02', 0x03: 'type', 0x04: 'weapon_animation_id', 0x05: 'movement', 0x06: 'after_image', 0x07: 'attacks', 0x08: 'ranged', 0x09: 'ranged_animation_id', 0x0C: 'ranged_speed', 0x0D: 'battle_animation_id', 0x0E: 'pose'}
 
 
 class BattlerAnimationPose(Record):
@@ -1125,6 +1138,7 @@ class BattlerAnimationPose(Record):
     animation_type: BattlerAnimationPoseAnimType
     battle_animation_id: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'battler_name', 0x03: 'battler_index', 0x04: 'animation_type', 0x05: 'battle_animation_id'}
 BattlerAnimationPose._strings = ('name', 'battler_name',)
 
 
@@ -1135,6 +1149,7 @@ class BattlerAnimationWeapon(Record):
     weapon_name: bytes
     weapon_index: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'weapon_name', 0x03: 'weapon_index'}
 BattlerAnimationWeapon._strings = ('name', 'weapon_name',)
 
 
@@ -1149,6 +1164,7 @@ class Chipset(Record):
     animation_type: ChipsetAnimType
     animation_speed: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'chipset_name', 0x03: 'terrain_data', 0x04: 'passable_data_lower', 0x05: 'passable_data_upper', 0x0B: 'animation_type', 0x0C: 'animation_speed'}
 Chipset._strings = ('name', 'chipset_name',)
 
 
@@ -1170,6 +1186,7 @@ class Class(Record):
     attribute_ranks: array
     battle_commands: array
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x15: 'two_weapon', 0x16: 'lock_equipment', 0x17: 'auto_battle', 0x18: 'super_guard', 0x1F: 'parameters', 0x29: 'exp_base', 0x2A: 'exp_inflation', 0x2B: 'exp_correction', 0x3E: 'battler_animation', 0x3F: 'skills', 0x48: 'state_ranks', 0x4A: 'attribute_ranks', 0x50: 'battle_commands'}
 Class._strings = ('name',)
 
 
@@ -1182,6 +1199,7 @@ class CommonEvent(Record):
     switch_id: int
     event_commands: list[EventCommand]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x0B: 'trigger', 0x0C: 'switch_flag', 0x0D: 'switch_id', 0x16: 'event_commands'}
 CommonEvent._strings = ('name',)
 
 
@@ -1236,6 +1254,7 @@ class Skill(Record):
     easyrpg_hp_percent: int
     easyrpg_hp_cost: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'description', 0x03: 'using_message1', 0x04: 'using_message2', 0x07: 'failure_message', 0x08: 'type', 0x09: 'sp_type', 0x0A: 'sp_percent', 0x0B: 'sp_cost', 0x0C: 'scope', 0x0D: 'switch_id', 0x0E: 'animation_id', 0x10: 'sound_effect', 0x12: 'occasion_field', 0x13: 'occasion_battle', 0x14: 'reverse_state_effect', 0x15: 'physical_rate', 0x16: 'magical_rate', 0x17: 'variance', 0x18: 'power', 0x19: 'hit', 0x1F: 'affect_hp', 0x20: 'affect_sp', 0x21: 'affect_attack', 0x22: 'affect_defense', 0x23: 'affect_spirit', 0x24: 'affect_agility', 0x25: 'absorb_damage', 0x26: 'ignore_defense', 0x2A: 'state_effects', 0x2C: 'attribute_effects', 0x2D: 'affect_attr_defence', 0x31: 'battler_animation', 0x32: 'battler_animation_data', 0xC9: 'easyrpg_battle2k3_message', 0xCA: 'easyrpg_ignore_reflect', 0xCB: 'easyrpg_state_hit', 0xCC: 'easyrpg_attribute_hit', 0xCD: 'easyrpg_ignore_restrict_skill', 0xCE: 'easyrpg_ignore_restrict_magic', 0xCF: 'easyrpg_enable_stat_absorbing', 0xD0: 'easyrpg_affected_by_evade_all_physical_attacks', 0xD1: 'easyrpg_critical_hit_chance', 0xD2: 'easyrpg_affected_by_row_modifiers', 0xD3: 'easyrpg_hp_type', 0xD4: 'easyrpg_hp_percent', 0xD5: 'easyrpg_hp_cost'}
 Skill._strings = ('name', 'description', 'using_message1', 'using_message2', 'easyrpg_battle2k3_message',)
 
 
@@ -1297,6 +1316,7 @@ class Item(Record):
     easyrpg_using_message: bytes
     easyrpg_max_count: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'description', 0x03: 'type', 0x05: 'price', 0x06: 'uses', 0x0B: 'atk_points1', 0x0C: 'def_points1', 0x0D: 'spi_points1', 0x0E: 'agi_points1', 0x0F: 'two_handed', 0x10: 'sp_cost', 0x11: 'hit', 0x12: 'critical_hit', 0x14: 'animation_id', 0x15: 'preemptive', 0x16: 'dual_attack', 0x17: 'attack_all', 0x18: 'ignore_evasion', 0x19: 'prevent_critical', 0x1A: 'raise_evasion', 0x1B: 'half_sp_cost', 0x1C: 'no_terrain_damage', 0x1D: 'cursed', 0x1F: 'entire_party', 0x20: 'recover_hp_rate', 0x21: 'recover_hp', 0x22: 'recover_sp_rate', 0x23: 'recover_sp', 0x25: 'occasion_field1', 0x26: 'ko_only', 0x29: 'max_hp_points', 0x2A: 'max_sp_points', 0x2B: 'atk_points2', 0x2C: 'def_points2', 0x2D: 'spi_points2', 0x2E: 'agi_points2', 0x33: 'using_message', 0x35: 'skill_id', 0x37: 'switch_id', 0x39: 'occasion_field2', 0x3A: 'occasion_battle', 0x3E: 'actor_set', 0x40: 'state_set', 0x42: 'attribute_set', 0x43: 'state_chance', 0x44: 'reverse_state_effect', 0x45: 'weapon_animation', 0x46: 'animation_data', 0x47: 'use_skill', 0x49: 'class_set', 0x4B: 'ranged_trajectory', 0x4C: 'ranged_target', 0xC9: 'easyrpg_using_message', 0xCA: 'easyrpg_max_count'}
 Item._strings = ('name', 'description', 'easyrpg_using_message',)
 
 
@@ -1317,6 +1337,7 @@ class EnemyAction(Record):
     switch_off_id: int
     rating: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'kind', 0x02: 'basic', 0x03: 'skill_id', 0x04: 'enemy_id', 0x05: 'condition_type', 0x06: 'condition_param1', 0x07: 'condition_param2', 0x08: 'switch_id', 0x09: 'switch_on', 0x0A: 'switch_on_id', 0x0B: 'switch_off', 0x0C: 'switch_off_id', 0x0D: 'rating'}
 
 
 class Enemy(Record):
@@ -1356,6 +1377,7 @@ class Enemy(Record):
     easyrpg_super_guard: bool
     easyrpg_attack_all: bool
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'battler_name', 0x03: 'battler_hue', 0x04: 'max_hp', 0x05: 'max_sp', 0x06: 'attack', 0x07: 'defense', 0x08: 'spirit', 0x09: 'agility', 0x0A: 'transparent', 0x0B: 'exp', 0x0C: 'gold', 0x0D: 'drop_id', 0x0E: 'drop_prob', 0x15: 'critical_hit', 0x16: 'critical_hit_chance', 0x1A: 'miss', 0x1C: 'levitate', 0x20: 'state_ranks', 0x22: 'attribute_ranks', 0x2A: 'actions', 0x0F: 'maniac_unarmed_animation', 0xC9: 'easyrpg_enemyai', 0xCA: 'easyrpg_prevent_critical', 0xCB: 'easyrpg_raise_evasion', 0xCC: 'easyrpg_immune_to_attribute_downshifts', 0xCD: 'easyrpg_ignore_evasion', 0xCE: 'easyrpg_hit', 0xD0: 'easyrpg_state_set', 0xD1: 'easyrpg_state_chance', 0xD3: 'easyrpg_attribute_set', 0xD4: 'easyrpg_super_guard', 0xD5: 'easyrpg_attack_all'}
 Enemy._strings = ('name', 'battler_name',)
 
 
@@ -1367,6 +1389,7 @@ class TroopMember(Record):
     y: int
     invisible: bool
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'enemy_id', 0x02: 'x', 0x03: 'y', 0x04: 'invisible'}
 
 
 class TroopPageCondition(Record):
@@ -1395,6 +1418,7 @@ class TroopPageCondition(Record):
     command_actor_id: int
     command_id: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'flags', 0x02: 'switch_a_id', 0x03: 'switch_b_id', 0x04: 'variable_id', 0x05: 'variable_value', 0x06: 'turn_a', 0x07: 'turn_b', 0x08: 'fatigue_min', 0x09: 'fatigue_max', 0x0A: 'enemy_id', 0x0B: 'enemy_hp_min', 0x0C: 'enemy_hp_max', 0x0D: 'actor_id', 0x0E: 'actor_hp_min', 0x0F: 'actor_hp_max', 0x10: 'turn_enemy_id', 0x11: 'turn_enemy_a', 0x12: 'turn_enemy_b', 0x13: 'turn_actor_id', 0x14: 'turn_actor_a', 0x15: 'turn_actor_b', 0x16: 'command_actor_id', 0x17: 'command_id'}
 
 
 class TroopPage(Record):
@@ -1403,6 +1427,7 @@ class TroopPage(Record):
     condition: TroopPageCondition
     event_commands: list[EventCommand]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x02: 'condition', 0x0C: 'event_commands'}
 
 
 class Troop(Record):
@@ -1415,6 +1440,7 @@ class Troop(Record):
     appear_randomly: bool
     pages: list[TroopPage]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'members', 0x03: 'auto_alignment', 0x05: 'terrain_set', 0x06: 'appear_randomly', 0x0B: 'pages'}
 Troop._strings = ('name',)
 
 
@@ -1456,6 +1482,7 @@ class Terrain(Record):
     easyrpg_damage_in_percent: bool
     easyrpg_damage_can_kill: bool
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'damage', 0x03: 'encounter_rate', 0x04: 'background_name', 0x05: 'boat_pass', 0x06: 'ship_pass', 0x07: 'airship_pass', 0x09: 'airship_land', 0x0B: 'bush_depth', 0x0F: 'footstep', 0x10: 'on_damage_se', 0x11: 'background_type', 0x15: 'background_a_name', 0x16: 'background_a_scrollh', 0x17: 'background_a_scrollv', 0x18: 'background_a_scrollh_speed', 0x19: 'background_a_scrollv_speed', 0x1E: 'background_b', 0x1F: 'background_b_name', 0x20: 'background_b_scrollh', 0x21: 'background_b_scrollv', 0x22: 'background_b_scrollh_speed', 0x23: 'background_b_scrollv_speed', 0x28: 'special_flags', 0x29: 'special_back_party', 0x2A: 'special_back_enemies', 0x2B: 'special_lateral_party', 0x2C: 'special_lateral_enemies', 0x2D: 'grid_location', 0x2E: 'grid_top_y', 0x2F: 'grid_elongation', 0x30: 'grid_inclination', 0xC8: 'easyrpg_damage_in_percent', 0xC9: 'easyrpg_damage_can_kill'}
 Terrain._strings = ('name', 'background_name', 'background_a_name', 'background_b_name',)
 
 
@@ -1506,6 +1533,7 @@ class State(Record):
     sp_change_map_val: int
     easyrpg_immune_states: BitArray
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'type', 0x03: 'color', 0x04: 'priority', 0x05: 'restriction', 0x0B: 'a_rate', 0x0C: 'b_rate', 0x0D: 'c_rate', 0x0E: 'd_rate', 0x0F: 'e_rate', 0x15: 'hold_turn', 0x16: 'auto_release_prob', 0x17: 'release_by_damage', 0x1E: 'affect_type', 0x1F: 'affect_attack', 0x20: 'affect_defense', 0x21: 'affect_spirit', 0x22: 'affect_agility', 0x23: 'reduce_hit_ratio', 0x24: 'avoid_attacks', 0x25: 'reflect_magic', 0x26: 'cursed', 0x27: 'battler_animation_id', 0x29: 'restrict_skill', 0x2A: 'restrict_skill_level', 0x2B: 'restrict_magic', 0x2C: 'restrict_magic_level', 0x2D: 'hp_change_type', 0x2E: 'sp_change_type', 0x33: 'message_actor', 0x34: 'message_enemy', 0x35: 'message_already', 0x36: 'message_affected', 0x37: 'message_recovery', 0x3D: 'hp_change_max', 0x3E: 'hp_change_val', 0x3F: 'hp_change_map_steps', 0x40: 'hp_change_map_val', 0x41: 'sp_change_max', 0x42: 'sp_change_val', 0x43: 'sp_change_map_steps', 0x44: 'sp_change_map_val', 0xC9: 'easyrpg_immune_states'}
 State._strings = ('name', 'message_actor', 'message_enemy', 'message_already', 'message_affected', 'message_recovery',)
 
 
@@ -1665,6 +1693,7 @@ class Terms(Record):
     easyrpg_battle2k3_skill: bytes
     easyrpg_battle2k3_item: bytes
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'encounter', 0x02: 'special_combat', 0x03: 'escape_success', 0x04: 'escape_failure', 0x05: 'victory', 0x06: 'defeat', 0x07: 'exp_received', 0x08: 'gold_recieved_a', 0x09: 'gold_recieved_b', 0x0A: 'item_recieved', 0x0B: 'attacking', 0x0C: 'enemy_critical', 0x0D: 'actor_critical', 0x0E: 'defending', 0x0F: 'observing', 0x10: 'focus', 0x11: 'autodestruction', 0x12: 'enemy_escape', 0x13: 'enemy_transform', 0x14: 'enemy_damaged', 0x15: 'enemy_undamaged', 0x16: 'actor_damaged', 0x17: 'actor_undamaged', 0x18: 'skill_failure_a', 0x19: 'skill_failure_b', 0x1A: 'skill_failure_c', 0x1B: 'dodge', 0x1C: 'use_item', 0x1D: 'hp_recovery', 0x1E: 'parameter_increase', 0x1F: 'parameter_decrease', 0x20: 'enemy_hp_absorbed', 0x21: 'actor_hp_absorbed', 0x22: 'resistance_increase', 0x23: 'resistance_decrease', 0x24: 'level_up', 0x25: 'skill_learned', 0x26: 'battle_start', 0x27: 'miss', 0x29: 'shop_greeting1', 0x2A: 'shop_regreeting1', 0x2B: 'shop_buy1', 0x2C: 'shop_sell1', 0x2D: 'shop_leave1', 0x2E: 'shop_buy_select1', 0x2F: 'shop_buy_number1', 0x30: 'shop_purchased1', 0x31: 'shop_sell_select1', 0x32: 'shop_sell_number1', 0x33: 'shop_sold1', 0x36: 'shop_greeting2', 0x37: 'shop_regreeting2', 0x38: 'shop_buy2', 0x39: 'shop_sell2', 0x3A: 'shop_leave2', 0x3B: 'shop_buy_select2', 0x3C: 'shop_buy_number2', 0x3D: 'shop_purchased2', 0x3E: 'shop_sell_select2', 0x3F: 'shop_sell_number2', 0x40: 'shop_sold2', 0x43: 'shop_greeting3', 0x44: 'shop_regreeting3', 0x45: 'shop_buy3', 0x46: 'shop_sell3', 0x47: 'shop_leave3', 0x48: 'shop_buy_select3', 0x49: 'shop_buy_number3', 0x4A: 'shop_purchased3', 0x4B: 'shop_sell_select3', 0x4C: 'shop_sell_number3', 0x4D: 'shop_sold3', 0x50: 'inn_a_greeting_1', 0x51: 'inn_a_greeting_2', 0x52: 'inn_a_greeting_3', 0x53: 'inn_a_accept', 0x54: 'inn_a_cancel', 0x55: 'inn_b_greeting_1', 0x56: 'inn_b_greeting_2', 0x57: 'inn_b_greeting_3', 0x58: 'inn_b_accept', 0x59: 'inn_b_cancel', 0x5C: 'possessed_items', 0x5D: 'equipped_items', 0x5F: 'gold', 0x65: 'battle_fight', 0x66: 'battle_auto', 0x67: 'battle_escape', 0x68: 'command_attack', 0x69: 'command_defend', 0x6A: 'command_item', 0x6B: 'command_skill', 0x6C: 'menu_equipment', 0x6E: 'menu_save', 0x70: 'menu_quit', 0x72: 'new_game', 0x73: 'load_game', 0x75: 'exit_game', 0x76: 'status', 0x77: 'row', 0x78: 'order', 0x79: 'wait_on', 0x7A: 'wait_off', 0x7B: 'level', 0x7C: 'health_points', 0x7D: 'spirit_points', 0x7E: 'normal_status', 0x7F: 'exp_short', 0x80: 'lvl_short', 0x81: 'hp_short', 0x82: 'sp_short', 0x83: 'sp_cost', 0x84: 'attack', 0x85: 'defense', 0x86: 'spirit', 0x87: 'agility', 0x88: 'weapon', 0x89: 'shield', 0x8A: 'armor', 0x8B: 'helmet', 0x8C: 'accessory', 0x92: 'save_game_message', 0x93: 'load_game_message', 0x94: 'file', 0x97: 'exit_game_message', 0x98: 'yes', 0x99: 'no', 0xA1: 'maniac_item_received_a', 0xA2: 'maniac_level_up_a', 0xA3: 'maniac_level_up_b', 0xA4: 'maniac_level_up_c', 0xA5: 'maniac_exp_received_a', 0xA6: 'maniac_skill_learned_a', 0xC8: 'easyrpg_item_number_separator', 0xC9: 'easyrpg_skill_cost_separator', 0xCA: 'easyrpg_equipment_arrow', 0xCB: 'easyrpg_status_scene_name', 0xCC: 'easyrpg_status_scene_class', 0xCD: 'easyrpg_status_scene_title', 0xCE: 'easyrpg_status_scene_condition', 0xCF: 'easyrpg_status_scene_front', 0xD0: 'easyrpg_status_scene_back', 0xD1: 'easyrpg_order_scene_confirm', 0xD2: 'easyrpg_order_scene_redo', 0xD3: 'easyrpg_battle2k3_double_attack', 0xD4: 'easyrpg_battle2k3_defend', 0xD5: 'easyrpg_battle2k3_observe', 0xD6: 'easyrpg_battle2k3_charge', 0xD7: 'easyrpg_battle2k3_selfdestruct', 0xD8: 'easyrpg_battle2k3_escape', 0xD9: 'easyrpg_battle2k3_special_combat_back', 0xDA: 'easyrpg_battle2k3_skill', 0xDB: 'easyrpg_battle2k3_item'}
 Terms._strings = ('encounter', 'special_combat', 'escape_success', 'escape_failure', 'victory', 'defeat', 'exp_received', 'gold_recieved_a', 'gold_recieved_b', 'item_recieved', 'attacking', 'enemy_critical', 'actor_critical', 'defending', 'observing', 'focus', 'autodestruction', 'enemy_escape', 'enemy_transform', 'enemy_damaged', 'enemy_undamaged', 'actor_damaged', 'actor_undamaged', 'skill_failure_a', 'skill_failure_b', 'skill_failure_c', 'dodge', 'use_item', 'hp_recovery', 'parameter_increase', 'parameter_decrease', 'enemy_hp_absorbed', 'actor_hp_absorbed', 'resistance_increase', 'resistance_decrease', 'level_up', 'skill_learned', 'battle_start', 'miss', 'shop_greeting1', 'shop_regreeting1', 'shop_buy1', 'shop_sell1', 'shop_leave1', 'shop_buy_select1', 'shop_buy_number1', 'shop_purchased1', 'shop_sell_select1', 'shop_sell_number1', 'shop_sold1', 'shop_greeting2', 'shop_regreeting2', 'shop_buy2', 'shop_sell2', 'shop_leave2', 'shop_buy_select2', 'shop_buy_number2', 'shop_purchased2', 'shop_sell_select2', 'shop_sell_number2', 'shop_sold2', 'shop_greeting3', 'shop_regreeting3', 'shop_buy3', 'shop_sell3', 'shop_leave3', 'shop_buy_select3', 'shop_buy_number3', 'shop_purchased3', 'shop_sell_select3', 'shop_sell_number3', 'shop_sold3', 'inn_a_greeting_1', 'inn_a_greeting_2', 'inn_a_greeting_3', 'inn_a_accept', 'inn_a_cancel', 'inn_b_greeting_1', 'inn_b_greeting_2', 'inn_b_greeting_3', 'inn_b_accept', 'inn_b_cancel', 'possessed_items', 'equipped_items', 'gold', 'battle_fight', 'battle_auto', 'battle_escape', 'command_attack', 'command_defend', 'command_item', 'command_skill', 'menu_equipment', 'menu_save', 'menu_quit', 'new_game', 'load_game', 'exit_game', 'status', 'row', 'order', 'wait_on', 'wait_off', 'level', 'health_points', 'spirit_points', 'normal_status', 'exp_short', 'lvl_short', 'hp_short', 'sp_short', 'sp_cost', 'attack', 'defense', 'spirit', 'agility', 'weapon', 'shield', 'armor', 'helmet', 'accessory', 'save_game_message', 'load_game_message', 'file', 'exit_game_message', 'yes', 'no', 'maniac_item_received_a', 'maniac_level_up_a', 'maniac_level_up_b', 'maniac_level_up_c', 'maniac_exp_received_a', 'maniac_skill_learned_a', 'easyrpg_item_number_separator', 'easyrpg_skill_cost_separator', 'easyrpg_equipment_arrow', 'easyrpg_status_scene_name', 'easyrpg_status_scene_class', 'easyrpg_status_scene_title', 'easyrpg_status_scene_condition', 'easyrpg_status_scene_front', 'easyrpg_status_scene_back', 'easyrpg_order_scene_confirm', 'easyrpg_order_scene_redo', 'easyrpg_battle2k3_double_attack', 'easyrpg_battle2k3_defend', 'easyrpg_battle2k3_observe', 'easyrpg_battle2k3_charge', 'easyrpg_battle2k3_selfdestruct', 'easyrpg_battle2k3_escape', 'easyrpg_battle2k3_special_combat_back', 'easyrpg_battle2k3_skill', 'easyrpg_battle2k3_item',)
 
 
@@ -1676,6 +1705,7 @@ class Music(Record):
     tempo: int
     balance: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'fadein', 0x03: 'volume', 0x04: 'tempo', 0x05: 'balance'}
 Music._strings = ('name',)
 
 
@@ -1690,6 +1720,7 @@ class TestBattler(Record):
     helmet_id: int
     accessory_id: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'actor_id', 0x02: 'level', 0x0B: 'weapon_id', 0x0C: 'shield_id', 0x0D: 'armor_id', 0x0E: 'helmet_id', 0x0F: 'accessory_id'}
 
 
 class System(Record):
@@ -1770,6 +1801,7 @@ class System(Record):
     easyrpg_default_actorai: int
     easyrpg_default_enemyai: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x0A: 'ldb_id', 0x0B: 'boat_name', 0x0C: 'ship_name', 0x0D: 'airship_name', 0x0E: 'boat_index', 0x0F: 'ship_index', 0x10: 'airship_index', 0x11: 'title_name', 0x12: 'gameover_name', 0x13: 'system_name', 0x14: 'system2_name', 0x16: 'party', 0x1B: 'menu_commands', 0x1F: 'title_music', 0x20: 'battle_music', 0x21: 'battle_end_music', 0x22: 'inn_music', 0x23: 'boat_music', 0x24: 'ship_music', 0x25: 'airship_music', 0x26: 'gameover_music', 0x29: 'cursor_se', 0x2A: 'decision_se', 0x2B: 'cancel_se', 0x2C: 'buzzer_se', 0x2D: 'battle_se', 0x2E: 'escape_se', 0x2F: 'enemy_attack_se', 0x30: 'enemy_damaged_se', 0x31: 'actor_damaged_se', 0x32: 'dodge_se', 0x33: 'enemy_death_se', 0x34: 'item_se', 0x3D: 'transition_out', 0x3E: 'transition_in', 0x3F: 'battle_start_fadeout', 0x40: 'battle_start_fadein', 0x41: 'battle_end_fadeout', 0x42: 'battle_end_fadein', 0x47: 'message_stretch', 0x48: 'font_id', 0x51: 'selected_condition', 0x52: 'selected_hero', 0x54: 'battletest_background', 0x55: 'battletest_data', 0x5B: 'save_count', 0x5E: 'battletest_terrain', 0x5F: 'battletest_formation', 0x60: 'battletest_condition', 0x61: 'equipment_setting', 0x62: 'battletest_alt_terrain', 0x63: 'show_frame', 0x64: 'frame_name', 0x65: 'invert_animations', 0x6F: 'show_title', 0xC8: 'easyrpg_alternative_exp', 0xC9: 'easyrpg_battle_options', 0xCA: 'easyrpg_max_actor_hp', 0xCB: 'easyrpg_max_enemy_hp', 0xCC: 'easyrpg_max_damage', 0xCD: 'easyrpg_max_exp', 0xCE: 'easyrpg_max_level', 0xCF: 'easyrpg_max_savefiles', 0xD0: 'easyrpg_max_item_count', 0xD1: 'easyrpg_variable_min_value', 0xD2: 'easyrpg_variable_max_value', 0xD3: 'easyrpg_max_actor_sp', 0xD4: 'easyrpg_max_enemy_sp', 0xD5: 'easyrpg_max_stat_base_value', 0xD6: 'easyrpg_max_stat_battle_value', 0xD7: 'easyrpg_use_r2k_battle_system', 0xD8: 'easyrpg_battle_use_r2ke_strings', 0xD9: 'easyrpg_use_r2k_battle_commands', 0xDA: 'easyrpg_default_actorai', 0xDB: 'easyrpg_default_enemyai'}
 System._strings = ('boat_name', 'ship_name', 'airship_name', 'title_name', 'gameover_name', 'system_name', 'system2_name', 'battletest_background', 'frame_name',)
 
 
@@ -1778,6 +1810,7 @@ class Switch(Record):
     id: int
     name: bytes
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name'}
 Switch._strings = ('name',)
 
 
@@ -1786,6 +1819,7 @@ class Variable(Record):
     id: int
     name: bytes
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name'}
 Variable._strings = ('name',)
 
 
@@ -1815,8 +1849,10 @@ class Database(FileRecord):
     battleranimations: list[BattlerAnimation]
     maniac_string_variables: list[StringVariable]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x0B: 'actors', 0x0C: 'skills', 0x0D: 'items', 0x0E: 'enemies', 0x0F: 'troops', 0x10: 'terrains', 0x11: 'attributes', 0x12: 'states', 0x13: 'animations', 0x14: 'chipsets', 0x15: 'terms', 0x16: 'system', 0x17: 'switches', 0x18: 'variables', 0x19: 'commonevents', 0x1A: 'version', 0x1B: 'commonevent_d2', 0x1C: 'commonevent_d3', 0x1D: 'battlecommands', 0x1E: 'classes', 0x1F: 'class_d1', 0x20: 'battleranimations', 0x21: 'maniac_string_variables'}
 
-    def setup(self, engine=Engine.R2K):
+    def setup(self, engine=None):
+        engine = self.engine if engine is None else engine
         for actor in self.actors:
             actor.setup(engine)
 
@@ -1830,6 +1866,7 @@ class StringVariable(Record):
     id: int
     name: bytes
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name'}
 StringVariable._strings = ('name',)
 
 
@@ -1846,6 +1883,7 @@ class EventPageCondition(Record):
     timer2_sec: int
     compare_operator: EventPageConditionComparison
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'flags', 0x02: 'switch_a_id', 0x03: 'switch_b_id', 0x04: 'variable_id', 0x05: 'variable_value', 0x06: 'item_id', 0x07: 'actor_id', 0x08: 'timer_sec', 0x09: 'timer2_sec', 0x0A: 'compare_operator'}
 
 
 class MoveRoute(Record):
@@ -1854,6 +1892,7 @@ class MoveRoute(Record):
     repeat: bool
     skippable: bool
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x0C: 'move_commands', 0x15: 'repeat', 0x16: 'skippable'}
 
 
 class EventPage(Record):
@@ -1875,6 +1914,7 @@ class EventPage(Record):
     move_route: MoveRoute
     event_commands: list[EventCommand]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x02: 'condition', 0x15: 'character_name', 0x16: 'character_index', 0x17: 'character_direction', 0x18: 'character_pattern', 0x19: 'translucent', 0x1F: 'move_type', 0x20: 'move_frequency', 0x21: 'trigger', 0x22: 'layer', 0x23: 'overlap_forbidden', 0x24: 'animation_type', 0x25: 'move_speed', 0x29: 'move_route', 0x34: 'event_commands'}
 EventPage._strings = ('character_name',)
 
 
@@ -1886,6 +1926,7 @@ class Event(Record):
     y: int
     pages: list[EventPage]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'x', 0x03: 'y', 0x05: 'pages'}
 Event._strings = ('name',)
 
 
@@ -1924,6 +1965,7 @@ class Map(FileRecord):
     save_count_2k3e: int
     save_count: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'chipset_id', 0x02: 'width', 0x03: 'height', 0x0B: 'scroll_type', 0x1F: 'parallax_flag', 0x20: 'parallax_name', 0x21: 'parallax_loop_x', 0x22: 'parallax_loop_y', 0x23: 'parallax_auto_loop_x', 0x24: 'parallax_sx', 0x25: 'parallax_auto_loop_y', 0x26: 'parallax_sy', 0x28: 'generator_flag', 0x29: 'generator_mode', 0x2A: 'top_level', 0x30: 'generator_tiles', 0x31: 'generator_width', 0x32: 'generator_height', 0x33: 'generator_surround', 0x34: 'generator_upper_wall', 0x35: 'generator_floor_b', 0x36: 'generator_floor_c', 0x37: 'generator_extra_b', 0x38: 'generator_extra_c', 0x3C: 'generator_x', 0x3D: 'generator_y', 0x3E: 'generator_tile_ids', 0x47: 'lower_layer', 0x48: 'upper_layer', 0x51: 'events', 0x5A: 'save_count_2k3e', 0x5B: 'save_count'}
 Map._strings = ('parallax_name',)
 
 
@@ -1932,6 +1974,7 @@ class Encounter(Record):
     id: int
     troop_id: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'troop_id'}
 
 
 class MapInfo(Record):
@@ -1955,6 +1998,7 @@ class MapInfo(Record):
     encounter_steps: int
     area_rect: Rect
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'parent_map', 0x03: 'indentation', 0x04: 'type', 0x05: 'scrollbar_x', 0x06: 'scrollbar_y', 0x07: 'expanded_node', 0x0B: 'music_type', 0x0C: 'music', 0x15: 'background_type', 0x16: 'background_name', 0x1F: 'teleport', 0x20: 'escape', 0x21: 'save', 0x29: 'encounters', 0x2C: 'encounter_steps', 0x33: 'area_rect'}
 MapInfo._strings = ('name', 'background_name',)
 
 
@@ -1973,6 +2017,7 @@ class Start(Record):
     airship_x: int
     airship_y: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'party_map_id', 0x02: 'party_x', 0x03: 'party_y', 0x0B: 'boat_map_id', 0x0C: 'boat_x', 0x0D: 'boat_y', 0x15: 'ship_map_id', 0x16: 'ship_x', 0x17: 'ship_y', 0x1F: 'airship_map_id', 0x20: 'airship_x', 0x21: 'airship_y'}
 
 
 class SaveTitle(Record):
@@ -1990,6 +2035,7 @@ class SaveTitle(Record):
     face4_name: bytes
     face4_id: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'timestamp', 0x0B: 'hero_name', 0x0C: 'hero_level', 0x0D: 'hero_hp', 0x15: 'face1_name', 0x16: 'face1_id', 0x17: 'face2_name', 0x18: 'face2_id', 0x19: 'face3_name', 0x1A: 'face3_id', 0x1B: 'face4_name', 0x1C: 'face4_id'}
 SaveTitle._strings = ('hero_name', 'face1_name', 'face2_name', 'face3_name', 'face4_name',)
 
 
@@ -2071,6 +2117,7 @@ class SaveSystem(Record):
     maniac_message_spacing_char: int
     maniac_message_spacing_line: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'scene', 0x0B: 'frame_count', 0x15: 'graphics_name', 0x16: 'message_stretch', 0x17: 'font_id', 0x20: 'switches', 0x22: 'variables', 0x29: 'message_transparent', 0x2A: 'message_position', 0x2B: 'message_prevent_overlap', 0x2C: 'message_continue_events', 0x33: 'face_name', 0x34: 'face_id', 0x35: 'face_right', 0x36: 'face_flip', 0x37: 'event_message_active', 0x3D: 'music_stopping', 0x47: 'title_music', 0x48: 'battle_music', 0x49: 'battle_end_music', 0x4A: 'inn_music', 0x4B: 'current_music', 0x4C: 'before_vehicle_music', 0x4D: 'before_battle_music', 0x4E: 'stored_music', 0x4F: 'boat_music', 0x50: 'ship_music', 0x51: 'airship_music', 0x52: 'gameover_music', 0x5B: 'cursor_se', 0x5C: 'decision_se', 0x5D: 'cancel_se', 0x5E: 'buzzer_se', 0x5F: 'battle_se', 0x60: 'escape_se', 0x61: 'enemy_attack_se', 0x62: 'enemy_damaged_se', 0x63: 'actor_damaged_se', 0x64: 'dodge_se', 0x65: 'enemy_death_se', 0x66: 'item_se', 0x6F: 'transition_out', 0x70: 'transition_in', 0x71: 'battle_start_fadeout', 0x72: 'battle_start_fadein', 0x73: 'battle_end_fadeout', 0x74: 'battle_end_fadein', 0x79: 'teleport_allowed', 0x7A: 'escape_allowed', 0x7B: 'save_allowed', 0x7C: 'menu_allowed', 0x7D: 'background', 0x83: 'save_count', 0x84: 'save_slot', 0x8C: 'atb_mode', 0x24: 'maniac_strings', 0x2D: 'maniac_message_window_width', 0x2E: 'maniac_message_window_height', 0x2F: 'maniac_message_font_name', 0x30: 'maniac_message_font_size', 0x32: 'maniac_message_hook_flags', 0x40: 'maniac_message_face_width', 0x41: 'maniac_message_face_height', 0x42: 'maniac_message_hook_common_event_id', 0x43: 'maniac_message_hook_callback_system_variable', 0x44: 'maniac_message_hook_callback_system_string_variable', 0x45: 'maniac_message_hook_callback_user_variable', 0x46: 'maniac_message_hook_callback_user_string_variable', 0x85: 'maniac_battle_origin', 0x88: 'maniac_frameskip', 0x89: 'maniac_picture_limit', 0x8A: 'maniac_options', 0x8B: 'maniac_joypad_bindings', 0x8E: 'maniac_message_spacing_char', 0x8F: 'maniac_message_spacing_line'}
 SaveSystem._strings = ('graphics_name', 'face_name', 'background', 'maniac_message_font_name',)
 
 
@@ -2107,6 +2154,7 @@ class SaveScreen(Record):
     weather: int
     weather_strength: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'tint_finish_red', 0x02: 'tint_finish_green', 0x03: 'tint_finish_blue', 0x04: 'tint_finish_sat', 0x0B: 'tint_current_red', 0x0C: 'tint_current_green', 0x0D: 'tint_current_blue', 0x0E: 'tint_current_sat', 0x0F: 'tint_time_left', 0x14: 'flash_continuous', 0x15: 'flash_red', 0x16: 'flash_green', 0x17: 'flash_blue', 0x18: 'flash_current_level', 0x19: 'flash_time_left', 0x1E: 'shake_continuous', 0x1F: 'shake_strength', 0x20: 'shake_speed', 0x21: 'shake_position', 0x22: 'shake_position_y', 0x23: 'shake_time_left', 0x29: 'pan_x', 0x2A: 'pan_y', 0x2B: 'battleanim_id', 0x2C: 'battleanim_target', 0x2D: 'battleanim_frame', 0x2E: 'battleanim_active', 0x2F: 'battleanim_global', 0x30: 'weather', 0x31: 'weather_strength'}
 
 
 class SavePicture(Record):
@@ -2157,6 +2205,7 @@ class SavePicture(Record):
     maniac_image_data: array
     maniac_finish_magnify_height: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'start_x', 0x03: 'start_y', 0x04: 'current_x', 0x05: 'current_y', 0x06: 'fixed_to_map', 0x07: 'current_magnify', 0x08: 'current_top_trans', 0x09: 'use_transparent_color', 0x0B: 'current_red', 0x0C: 'current_green', 0x0D: 'current_blue', 0x0E: 'current_sat', 0x0F: 'effect_mode', 0x10: 'current_effect_power', 0x12: 'current_bot_trans', 0x13: 'spritesheet_cols', 0x14: 'spritesheet_rows', 0x15: 'spritesheet_frame', 0x16: 'spritesheet_speed', 0x17: 'frames', 0x18: 'spritesheet_play_once', 0x19: 'map_layer', 0x1A: 'battle_layer', 0x1B: 'flags', 0x1F: 'finish_x', 0x20: 'finish_y', 0x21: 'finish_magnify', 0x22: 'finish_top_trans', 0x23: 'finish_bot_trans', 0x29: 'finish_red', 0x2A: 'finish_green', 0x2B: 'finish_blue', 0x2C: 'finish_sat', 0x2E: 'finish_effect_power', 0x33: 'time_left', 0x34: 'current_rotation', 0x35: 'current_waver', 0xC8: 'easyrpg_flip', 0xC9: 'easyrpg_blend_mode', 0xCA: 'easyrpg_type', 0x0A: 'maniac_current_magnify_height', 0x1C: 'maniac_image_data', 0x24: 'maniac_finish_magnify_height'}
 SavePicture._strings = ('name',)
 
 
@@ -2224,6 +2273,7 @@ class SavePartyLocation(Record):
     maniac_horizontal_pan_speed: float
     maniac_vertical_pan_speed: float
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'active', 0x0B: 'map_id', 0x0C: 'position_x', 0x0D: 'position_y', 0x15: 'direction', 0x16: 'facing', 0x17: 'anim_frame', 0x18: 'transparency', 0x1F: 'remaining_step', 0x20: 'move_frequency', 0x21: 'layer', 0x22: 'overlap_forbidden', 0x23: 'animation_type', 0x24: 'lock_facing', 0x25: 'move_speed', 0x29: 'move_route', 0x2A: 'move_route_overwrite', 0x2B: 'move_route_index', 0x2C: 'move_route_finished', 0x2E: 'sprite_hidden', 0x2F: 'move_route_through', 0x30: 'anim_paused', 0x33: 'through', 0x34: 'stop_count', 0x35: 'anim_count', 0x36: 'max_stop_count', 0x3D: 'jumping', 0x3E: 'begin_jump_x', 0x3F: 'begin_jump_y', 0x47: 'pause', 0x48: 'flying', 0x49: 'sprite_name', 0x4A: 'sprite_id', 0x4B: 'processed', 0x51: 'flash_red', 0x52: 'flash_green', 0x53: 'flash_blue', 0x54: 'flash_current_level', 0x55: 'flash_time_left', 0xC9: 'easyrpg_move_failure_count', 0xCA: 'easyrpg_clone_map_id', 0xCB: 'easyrpg_clone_event_id', 0xCC: 'easyrpg_runtime_flags', 0x65: 'boarding', 0x66: 'aboard', 0x67: 'vehicle', 0x68: 'unboarding', 0x69: 'preboard_move_speed', 0x6C: 'menu_calling', 0x6F: 'pan_state', 0x70: 'pan_current_x', 0x71: 'pan_current_y', 0x72: 'pan_finish_x', 0x73: 'pan_finish_y', 0x79: 'pan_speed', 0x7C: 'total_encounter_rate', 0x7D: 'encounter_calling', 0x83: 'map_save_count', 0x84: 'database_save_count', 0x8D: 'maniac_horizontal_pan_speed', 0x8E: 'maniac_vertical_pan_speed'}
 SavePartyLocation._strings = ('sprite_name',)
 
 
@@ -2278,6 +2328,7 @@ class SaveVehicleLocation(Record):
     orig_sprite_name: bytes
     orig_sprite_id: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'active', 0x0B: 'map_id', 0x0C: 'position_x', 0x0D: 'position_y', 0x15: 'direction', 0x16: 'facing', 0x17: 'anim_frame', 0x18: 'transparency', 0x1F: 'remaining_step', 0x20: 'move_frequency', 0x21: 'layer', 0x22: 'overlap_forbidden', 0x23: 'animation_type', 0x24: 'lock_facing', 0x25: 'move_speed', 0x29: 'move_route', 0x2A: 'move_route_overwrite', 0x2B: 'move_route_index', 0x2C: 'move_route_finished', 0x2E: 'sprite_hidden', 0x2F: 'move_route_through', 0x30: 'anim_paused', 0x33: 'through', 0x34: 'stop_count', 0x35: 'anim_count', 0x36: 'max_stop_count', 0x3D: 'jumping', 0x3E: 'begin_jump_x', 0x3F: 'begin_jump_y', 0x47: 'pause', 0x48: 'flying', 0x49: 'sprite_name', 0x4A: 'sprite_id', 0x4B: 'processed', 0x51: 'flash_red', 0x52: 'flash_green', 0x53: 'flash_blue', 0x54: 'flash_current_level', 0x55: 'flash_time_left', 0xC9: 'easyrpg_move_failure_count', 0xCA: 'easyrpg_clone_map_id', 0xCB: 'easyrpg_clone_event_id', 0xCC: 'easyrpg_runtime_flags', 0x65: 'vehicle', 0x6A: 'remaining_ascent', 0x6B: 'remaining_descent', 0x6F: 'orig_sprite_name', 0x70: 'orig_sprite_id'}
 SaveVehicleLocation._strings = ('sprite_name', 'orig_sprite_name',)
 
 
@@ -2314,6 +2365,7 @@ class SaveActor(Record):
     super_guard: bool
     battler_animation: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'name', 0x02: 'title', 0x0B: 'sprite_name', 0x0C: 'sprite_id', 0x0D: 'transparency', 0x15: 'face_name', 0x16: 'face_id', 0x1F: 'level', 0x20: 'exp', 0x21: 'hp_mod', 0x22: 'sp_mod', 0x29: 'attack_mod', 0x2A: 'defense_mod', 0x2B: 'spirit_mod', 0x2C: 'agility_mod', 0x34: 'skills', 0x3D: 'equipped', 0x47: 'current_hp', 0x48: 'current_sp', 0x50: 'battle_commands', 0x52: 'status', 0x53: 'changed_battle_commands', 0x5A: 'class_id', 0x5B: 'row', 0x5C: 'two_weapon', 0x5D: 'lock_equipment', 0x5E: 'auto_battle', 0x5F: 'super_guard', 0x60: 'battler_animation'}
 SaveActor._strings = ('name', 'title', 'sprite_name', 'face_name',)
 
 
@@ -2339,6 +2391,7 @@ class SaveInventory(Record):
     turns: int
     steps: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x02: 'party', 0x0C: 'item_ids', 0x0D: 'item_counts', 0x0E: 'item_usage', 0x15: 'gold', 0x17: 'timer1_frames', 0x18: 'timer1_active', 0x19: 'timer1_visible', 0x1A: 'timer1_battle', 0x1B: 'timer2_frames', 0x1C: 'timer2_active', 0x1D: 'timer2_visible', 0x1E: 'timer2_battle', 0x20: 'battles', 0x21: 'defeats', 0x22: 'escapes', 0x23: 'victories', 0x29: 'turns', 0x2A: 'steps'}
 
 
 class SaveTarget(Record):
@@ -2350,6 +2403,7 @@ class SaveTarget(Record):
     switch_on: bool
     switch_id: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'map_id', 0x02: 'map_x', 0x03: 'map_y', 0x04: 'switch_on', 0x05: 'switch_id'}
 
 
 class SaveEventExecFrame(Record):
@@ -2367,6 +2421,7 @@ class SaveEventExecFrame(Record):
     maniac_loop_info: array
     easyrpg_runtime_flags: EasyRpgFrameRuntimeFlags
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x02: 'commands', 0x0B: 'current_command', 0x0C: 'event_id', 0x0D: 'triggered_by_decision_key', 0x16: 'subcommand_path', 0x0E: 'maniac_event_info', 0x0F: 'maniac_event_id', 0x10: 'maniac_event_page_id', 0x11: 'maniac_loop_info_size', 0x12: 'maniac_loop_info', 0xCC: 'easyrpg_runtime_flags'}
 
 
 class SaveEventExecState(Record):
@@ -2398,6 +2453,7 @@ class SaveEventExecState(Record):
     easyrpg_parameters: array
     easyrpg_runtime_flags: EasyRpgStateRuntimeFlags
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'stack', 0x04: 'show_message', 0x0B: 'abort_on_escape', 0x0D: 'wait_movement', 0x15: 'keyinput_wait', 0x16: 'keyinput_variable', 0x17: 'keyinput_all_directions', 0x18: 'keyinput_decision', 0x19: 'keyinput_cancel', 0x1A: 'keyinput_2kshift_2k3numbers', 0x1B: 'keyinput_2kdown_2k3operators', 0x1C: 'keyinput_2kleft_2k3shift', 0x1D: 'keyinput_2kright', 0x1E: 'keyinput_2kup', 0x1F: 'wait_time', 0x20: 'keyinput_time_variable', 0x23: 'keyinput_2k3down', 0x24: 'keyinput_2k3left', 0x25: 'keyinput_2k3right', 0x26: 'keyinput_2k3up', 0x29: 'keyinput_timed', 0x2A: 'wait_key_enter', 0xC9: 'easyrpg_active', 0xCA: 'easyrpg_string', 0xCB: 'easyrpg_parameters', 0xCC: 'easyrpg_runtime_flags'}
 SaveEventExecState._strings = ('easyrpg_string',)
 
 
@@ -2452,6 +2508,7 @@ class SaveMapEvent(Record):
     triggered_by_decision_key: bool
     parallel_event_execstate: SaveEventExecState
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'active', 0x0B: 'map_id', 0x0C: 'position_x', 0x0D: 'position_y', 0x15: 'direction', 0x16: 'facing', 0x17: 'anim_frame', 0x18: 'transparency', 0x1F: 'remaining_step', 0x20: 'move_frequency', 0x21: 'layer', 0x22: 'overlap_forbidden', 0x23: 'animation_type', 0x24: 'lock_facing', 0x25: 'move_speed', 0x29: 'move_route', 0x2A: 'move_route_overwrite', 0x2B: 'move_route_index', 0x2C: 'move_route_finished', 0x2E: 'sprite_hidden', 0x2F: 'move_route_through', 0x30: 'anim_paused', 0x33: 'through', 0x34: 'stop_count', 0x35: 'anim_count', 0x36: 'max_stop_count', 0x3D: 'jumping', 0x3E: 'begin_jump_x', 0x3F: 'begin_jump_y', 0x47: 'pause', 0x48: 'flying', 0x49: 'sprite_name', 0x4A: 'sprite_id', 0x4B: 'processed', 0x51: 'flash_red', 0x52: 'flash_green', 0x53: 'flash_blue', 0x54: 'flash_current_level', 0x55: 'flash_time_left', 0xC9: 'easyrpg_move_failure_count', 0xCA: 'easyrpg_clone_map_id', 0xCB: 'easyrpg_clone_event_id', 0xCC: 'easyrpg_runtime_flags', 0x65: 'waiting_execution', 0x66: 'original_move_route_index', 0x67: 'triggered_by_decision_key', 0x6C: 'parallel_event_execstate'}
 SaveMapEvent._strings = ('sprite_name',)
 
 
@@ -2472,6 +2529,7 @@ class SaveMapInfo(Record):
     parallax_vert_auto: bool
     parallax_vert_speed: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'position_x', 0x02: 'position_y', 0x03: 'encounter_steps', 0x05: 'chipset_id', 0x0B: 'events', 0x15: 'lower_tiles', 0x16: 'upper_tiles', 0x20: 'parallax_name', 0x21: 'parallax_horz', 0x22: 'parallax_vert', 0x23: 'parallax_horz_auto', 0x24: 'parallax_horz_speed', 0x25: 'parallax_vert_auto', 0x26: 'parallax_vert_speed'}
 SaveMapInfo._strings = ('parallax_name',)
 
 
@@ -2480,6 +2538,7 @@ class SaveCommonEvent(Record):
     id: int
     parallel_event_execstate: SaveEventExecState
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'parallel_event_execstate'}
 
 
 class SavePanorama(Record):
@@ -2487,6 +2546,7 @@ class SavePanorama(Record):
     pan_x: int
     pan_y: int
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'pan_x', 0x02: 'pan_y'}
 
 
 class Save(FileRecord):
@@ -2508,6 +2568,7 @@ class Save(FileRecord):
     common_events: list[SaveCommonEvent]
     easyrpg_data: SaveEasyRpgData
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x64: 'title', 0x65: 'system', 0x66: 'screen', 0x67: 'pictures', 0x68: 'party_location', 0x69: 'boat_location', 0x6A: 'ship_location', 0x6B: 'airship_location', 0x6C: 'actors', 0x6D: 'inventory', 0x6E: 'targets', 0x6F: 'map_info', 0x70: 'panorama', 0x71: 'foreground_event_execstate', 0x72: 'common_events', 0xC8: 'easyrpg_data'}
 
 
 class SaveEasyRpgData(Record):
@@ -2516,6 +2577,7 @@ class SaveEasyRpgData(Record):
     codepage: int
     windows: list[SaveEasyRpgWindow]
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'version', 0x02: 'codepage', 0x64: 'windows'}
 
 
 class SaveEasyRpgWindow(Record):
@@ -2528,6 +2590,7 @@ class SaveEasyRpgWindow(Record):
     message_stretch: SystemStretch
     flags: SaveEasyRpgWindowFlags
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'texts', 0x02: 'width', 0x03: 'height', 0x04: 'system_name', 0x05: 'message_stretch', 0x06: 'flags'}
 SaveEasyRpgWindow._strings = ('system_name',)
 
 
@@ -2542,6 +2605,7 @@ class SaveEasyRpgText(Record):
     line_spacing: int
     flags: SaveEasyRpgTextFlags
     unknown_chunks: list[UnknownChunk]
+    _ids = {0x01: 'text', 0x02: 'position_x', 0x03: 'position_y', 0x04: 'font_name', 0x05: 'font_size', 0x06: 'letter_spacing', 0x07: 'line_spacing', 0x08: 'flags'}
 SaveEasyRpgText._strings = ('text', 'font_name',)
 
 __all__ = ('EmptyBlock', 'Rect', 'Equipment', 'Parameters', 'EventCommand', 'MoveCommand', 'TreeMap', 'AnimationTimingFlashScope', 'AnimationTimingScreenShake', 'AnimationScope', 'AnimationPosition', 'AttributeType', 'BattleCommandType', 'BattleCommandsPlacement', 'BattleCommandsRowShown', 'BattleCommandsBattleType', 'BattleCommandsWindowSize', 'BattleCommandsTransparency', 'BattleCommandsFacing', 'BattlerAnimationSpeed', 'BattlerAnimationPoseEnum', 'BattlerAnimationItemSkillSpeed', 'BattlerAnimationItemSkillAnimType', 'BattlerAnimationItemSkillMovement', 'BattlerAnimationItemSkillAfterimage', 'BattlerAnimationPoseAnimType', 'ChipsetAnimType', 'CommonEventTrigger', 'SkillType', 'SkillSpType', 'SkillScope', 'ItemType', 'ItemTrajectory', 'ItemTarget', 'EnemyActionKind', 'EnemyActionBasic', 'EnemyActionConditionType', 'TerrainBushDepth', 'TerrainBGAssociation', 'SaveActorRowType', 'SavePartyLocationVehicleType', 'SavePartyLocationPanState', 'SavePictureEffect', 'SavePictureMapLayer', 'SavePictureBattleLayer', 'SaveSystemScene', 'SaveSystemAtbMode', 'SaveVehicleLocationVehicleType', 'StatePersistence', 'StateRestriction', 'StateAffectType', 'StateChangeType', 'SystemFadeOut', 'SystemFadeIn', 'SystemStretch', 'SystemFont', 'SystemBattleFormation', 'SystemBattleCondition', 'SystemEquipmentSetting', 'MapInfoMusicType', 'MapInfoBGMType', 'MapInfoTriState', 'EventPageConditionComparison', 'EventPageDirection', 'EventPageFrame', 'EventPageMoveType', 'EventPageTrigger', 'EventPageLayers', 'EventPageAnimType', 'EventPageMoveSpeed', 'MapScrollType', 'MapGeneratorMode', 'MapGeneratorTiles', 'TreeMapMapType', 'MoveCommandCode', 'EventCommandCode', 'EventPageManiacEventInfo', 'SavePictureEasyRpgFlip', 'SavePictureEasyRpgType', 'SkillHpType', 'TroopPageConditionFlags', 'TerrainFlags', 'EventPageConditionFlags', 'SavePictureFlags', 'SaveEasyRpgWindowFlags', 'SaveEasyRpgTextFlags', 'EasyRpgFrameRuntimeFlags', 'EasyRpgEventRuntimeFlags', 'EasyRpgStateRuntimeFlags', 'ManiacMessageHookFlags', 'Learning', 'Actor', 'Sound', 'AnimationTiming', 'AnimationCellData', 'AnimationFrame', 'Animation', 'Attribute', 'BattleCommand', 'BattleCommands', 'BattlerAnimation', 'BattlerAnimationItemSkill', 'BattlerAnimationPose', 'BattlerAnimationWeapon', 'Chipset', 'Class', 'CommonEvent', 'Skill', 'Item', 'EnemyAction', 'Enemy', 'TroopMember', 'TroopPageCondition', 'TroopPage', 'Troop', 'Terrain', 'State', 'Terms', 'Music', 'TestBattler', 'System', 'Switch', 'Variable', 'Database', 'StringVariable', 'EventPageCondition', 'MoveRoute', 'EventPage', 'Event', 'Map', 'Encounter', 'MapInfo', 'Start', 'SaveTitle', 'SaveSystem', 'SaveScreen', 'SavePicture', 'SavePartyLocation', 'SaveVehicleLocation', 'SaveActor', 'SaveInventory', 'SaveTarget', 'SaveEventExecFrame', 'SaveEventExecState', 'SaveMapEvent', 'SaveMapInfo', 'SaveCommonEvent', 'SavePanorama', 'Save', 'SaveEasyRpgData', 'SaveEasyRpgWindow', 'SaveEasyRpgText',)

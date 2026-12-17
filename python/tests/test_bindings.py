@@ -1,6 +1,7 @@
 import gc
 import io
 import json
+import threading
 import unittest
 from pathlib import Path
 
@@ -26,10 +27,10 @@ class BindingTests(unittest.TestCase):
                 data = fixture(cls)
                 value = cls.load(data, strict=True)
                 self.assertEqual(value.diagnostics, [])
-                self.assertEqual(value.dumps(), data)
-                self.assertEqual(value.encoded_size(), len(data))
+                self.assertEqual(value.dumps(r.Engine.R2K), data)
+                self.assertEqual(value.encoded_size(r.Engine.R2K), len(data))
                 stream = io.BytesIO()
-                self.assertEqual(value.dump(stream), len(data))
+                self.assertEqual(value.dump(stream, r.Engine.R2K), len(data))
                 self.assertEqual(stream.getvalue(), data)
                 self.assertEqual(cls.from_dict(value.to_dict()), value)
                 human = json.loads(json.dumps(value.to_dict(human_readable=True)))
@@ -88,6 +89,48 @@ class BindingTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             actor.typo = 0
 
+    def test_engine_defaults_to_the_database(self):
+        db = r.Database(actors=[r.Actor(id=1)])
+        db.system.ldb_id = 2003
+        db.actors[0].class_id = 5
+        self.assertEqual(r.Database.load(db.dumps()).actors[0].class_id, 5)
+        db.actors[0].final_level = -1
+        db.setup()
+        self.assertEqual(db.actors[0].final_level, 99)
+        with self.assertRaises(TypeError):
+            r.Map.defaults().dumps()
+
+    def test_apply_chunk_keeps_other_fields(self):
+        db = r.Database(actors=[r.Actor(id=1)])
+        actor = db.actors[0]
+        self.assertEqual(db.apply_chunk(0x17, b"\x00"), 0x17)
+        self.assertIs(db.actors[0], actor)
+
+    def test_custom_record_offsets(self):
+        class Inner(schema.Record):
+            flags = schema.Field(1, schema.Flags("a", "b"))
+            number = schema.Field(2, schema.i32)
+
+        class Outer(schema.Record):
+            inner = schema.Field(1, Inner)
+
+        ctx = r.Context()
+        Outer.read_stream(b"\x01\x07\x01\x01\xff\x02\x01\x80\x00", ctx=ctx)
+        self.assertEqual([d.offset for d in ctx.diagnostics], [4, 7])
+        self.assertEqual(ctx.base, 0)
+
+    def test_custom_record_matches_the_rust_codec(self):
+        class Mirror(schema.Record, indexed=True):
+            level = schema.Field(1, schema.i32, default=1)
+            skill_id = schema.Field(2, schema.i32, default=1)
+
+        for values in ({}, {"level": 5}, {"skill_id": 9}, {"level": 1, "skill_id": 2}, {"level": -3}):
+            self.assertEqual(Mirror(**values).write_body(), r.Learning(**values).write_body(), values)
+        body = r.Learning(level=4).write_body() + field.chunk(0x7F, b"x") + r.Learning(skill_id=3).write_body()
+        mine, theirs = Mirror.read_stream(body), r.Learning.read_stream(body)
+        self.assertEqual(mine.unknown_chunks, theirs.unknown_chunks)
+        self.assertEqual((mine.level, mine.skill_id), (theirs.level, theirs.skill_id))
+
     def test_opaque_data(self):
         bits = r.BitArray(b"\x00\x07\xff")
         self.assertEqual(list(bits), [False, True, True])
@@ -109,8 +152,8 @@ class BindingTests(unittest.TestCase):
         obj = r.Map.load(data, callback=reports.append)
         self.assertEqual(obj.diagnostics, reports)
         self.assertIs(reports[0].kind, r.DiagKind.BadMagic)
-        self.assertEqual(obj.dumps(preserve_header=True), data)
-        self.assertEqual(obj.dumps(), fixture(r.Map))
+        self.assertEqual(obj.dumps(r.Engine.R2K, preserve_header=True), data)
+        self.assertEqual(obj.dumps(r.Engine.R2K), fixture(r.Map))
         with self.assertRaises(r.StrictError) as caught:
             r.Map.load(data, strict=True)
         self.assertEqual(caught.exception.diagnostic, reports[0])
@@ -133,15 +176,15 @@ class BindingTests(unittest.TestCase):
 
         obj = r.Map.load(fixture(r.Map))
         stream = Short()
-        obj.dump(stream)
+        obj.dump(stream, r.Engine.R2K)
         self.assertEqual(stream.getvalue(), fixture(r.Map))
         with self.assertRaisesRegex(OSError, "simulated"):
-            obj.dump(Broken())
+            obj.dump(Broken(), r.Engine.R2K)
         with self.assertRaises(r.BufferFull):
-            obj.dump(r.SliceSink(bytearray(1)))
+            obj.dump(r.SliceSink(bytearray(1)), r.Engine.R2K)
         sink = r.CountSink()
-        obj.dump(sink)
-        self.assertEqual(len(sink), obj.encoded_size())
+        obj.dump(sink, r.Engine.R2K)
+        self.assertEqual(len(sink), obj.encoded_size(r.Engine.R2K))
 
     def test_wire_and_cursor_recovery(self):
         ctx = r.Context()
@@ -308,13 +351,11 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(parsed_tree.active_node, 42)
         self.assertEqual(cur.pos, len(raw_lmt))
 
-        # 8. UnknownChunks.write_unmatched handles single-pass iterators
-        uc = r.UnknownChunks([
-            r.UnknownChunk(10, b"a", 1),
-            r.UnknownChunk(11, b"b", 2),
-            r.UnknownChunk(12, b"c", 99),
-        ])
-        self.assertEqual(uc.write_unmatched(x for x in (1, 2)), b"\x0c\x01c")
+        # 8. A skipped 2003-only flag keeps its bit position, as in the Rust writer
+        flags = r.schema.Flags("a", "b", "c", only_2k3=("b",))
+        every = {"a": True, "b": True, "c": True}
+        self.assertEqual(flags.write(every, r.Engine.R2K), b"\x05")
+        self.assertEqual(flags.write(every, r.Engine.R2K3), b"\x07")
 
         # 9. schema.Record.write_body accepts plain list unknown_chunks and nested size+persist_companion
         s = Single(x=5)
@@ -481,7 +522,7 @@ class BindingTests(unittest.TestCase):
                 return 0
 
         with self.assertRaises(r.WriteError):
-            r.Map.defaults().dump(BadWriter())
+            r.Map.defaults().dump(BadWriter(), r.Engine.R2K)
 
         bits = r.BitArray(b"\x01\x00\x01")
         self.assertEqual(len(bits[1:]), 2)
@@ -510,5 +551,43 @@ class BindingTests(unittest.TestCase):
             self.assertEqual(list(codec.read(enc)) if isinstance(val, list) else codec.read(enc), val)
         self.assertEqual(field.i32.defaults(), 0)
         self.assertEqual(field.db_str.element_count(b"abc"), 3)
-        self.assertEqual(field.packed(field.i16).heap_bytes([1, 2]), 4)
-        self.assertGreaterEqual(r.Actor.default_heap_bytes(), 0)
+
+    def test_unwritable_values_and_shared_budget(self):
+        actor = r.Actor()
+        actor.parameters.maxhp = actor.parameters.maxhp.__class__("h", [1, 2])
+        route = r.MoveRoute(move_commands=[r.MoveCommand(code=1, parameter_a=5)])
+        for value in [
+            r.Database(actors=[actor]),
+            r.Map(events=[r.Event(id=1, pages=[r.EventPage(id=1, event_commands=[r.EventCommand(code=0)])])]),
+            r.Map(events=[r.Event(id=1, pages=[r.EventPage(id=1, move_route=route)])]),
+        ]:
+            with self.assertRaises(ValueError):
+                value.dumps(r.Engine.R2K)
+        # Setup still pads curves that are not the same length yet.
+        actor.setup(r.Engine.R2K)
+        self.assertEqual(len(actor.parameters.maxsp), 50)
+
+        class Item(schema.Record):
+            flag = schema.Field(1, field.boolean)
+
+        ctx = r.Context()
+        ctx._elements = (1 << 21) - 1
+        codec = schema.ListCodec(Item)
+        self.assertEqual(len(codec.read(b"\x01\x00", ctx=ctx, owner="Outer", id=1)), 1)
+        self.assertEqual(codec.read(b"\x01\x00", ctx=ctx, owner="Outer", id=1), [])
+        self.assertEqual([d.kind for d in ctx.diagnostics], [r.DiagKind.EntryBudgetExhausted])
+
+    def test_shared_codec_works_on_another_thread(self):
+        r.Actor.defaults()
+        errors = []
+
+        def work():
+            try:
+                self.assertEqual(r.Actor.defaults(), r.Actor.defaults())
+            except BaseException as error:  # the native error is not an Exception subclass
+                errors.append(error)
+
+        thread = threading.Thread(target=work)
+        thread.start()
+        thread.join()
+        self.assertEqual(errors, [])

@@ -266,30 +266,10 @@ macro_rules! lcf_struct {
                 let mut total = self.unknown_chunks.total_size();
                 $(
                     {
-                        let allowed = true
-                            $( && $crate::lcf_struct!(@allow engine, $flag $(= $fval)?) )*;
+                        $crate::lcf_struct!(@plan self, engine, $fty, [$($default)?], $fname,
+                            [$($flag $(= $fval)?),*], allowed, fdefault, write_field, len);
 
                         if allowed {
-                            let forced = false
-                                $( || $crate::lcf_struct!(@force engine, $flag $(= $fval)?) )*;
-                            let need_default = !forced
-                                $( || $crate::lcf_struct!(@companion_needs_default $flag $(= $fval)?) )*;
-                            let fdefault = need_default.then(|| {
-                                $crate::lcf_struct!(@default engine, $fty $(, $default)?)
-                            });
-                            let write_field = forced
-                                || fdefault.as_ref().is_some_and(|d| {
-                                    $crate::field::FieldDefault::differs_from(d, &self.$fname)
-                                });
-                            let need_size = write_field
-                                $( || $crate::lcf_struct!(@companion_needs_size
-                                    self, fdefault, $fname, $flag $(= $fval)?) )*;
-                            let len = if need_size {
-                                $crate::field::LcfField::lcf_size(&self.$fname, engine)
-                            } else {
-                                0
-                            };
-
                             $(
                                 total += $crate::lcf_struct!(@companion_size
                                     self, fdefault, len, $fname, $flag $(= $fval)?);
@@ -321,35 +301,10 @@ macro_rules! lcf_struct {
                 let mut __slot = 1usize;
                 $(
                     {
-                        // Each modifier contributes one term, so the rules stay linear in the
-                        // number of modifiers rather than combinatorial in them.
-                        let allowed = true
-                            $( && $crate::lcf_struct!(@allow engine, $flag $(= $fval)?) )*;
+                        $crate::lcf_struct!(@plan self, engine, $fty, [$($default)?], $fname,
+                            [$($flag $(= $fval)?),*], allowed, fdefault, write_field, len);
 
                         if allowed {
-                            // Only this field's default is materialised, and only when needed to
-                            // decide omission (skipped for `persist` fields without a conditional
-                            // companion).
-                            let forced = false
-                                $( || $crate::lcf_struct!(@force engine, $flag $(= $fval)?) )*;
-                            let need_default = !forced
-                                $( || $crate::lcf_struct!(@companion_needs_default $flag $(= $fval)?) )*;
-                            let fdefault = need_default.then(|| {
-                                $crate::lcf_struct!(@default engine, $fty $(, $default)?)
-                            });
-                            let write_field = forced
-                                || fdefault.as_ref().is_some_and(|d| {
-                                    $crate::field::FieldDefault::differs_from(d, &self.$fname)
-                                });
-                            let need_size = write_field
-                                $( || $crate::lcf_struct!(@companion_needs_size
-                                    self, fdefault, $fname, $flag $(= $fval)?) )*;
-                            let len = if need_size {
-                                $crate::field::LcfField::lcf_size(&self.$fname, engine)
-                            } else {
-                                0
-                            };
-
                             // A companion's id is always directly below its sibling's, so
                             // emitting it here keeps the stream in the order liblcf produces.
                             $(
@@ -423,6 +378,31 @@ macro_rules! lcf_struct {
     // list - the parser reads it as a label there - but is perfectly fine in type position.
     (@owned_ty $n:ident static) => { $n<'static> };
     (@owned_ty $n:ident) => { $n };
+
+    // What `body_size` and `write_body` both need to know about one field: may it be written for this
+    // engine, is it written, and how long is its payload. Shared so the two cannot drift apart. The
+    // names come from the caller, which is the only way a macro can bind variables it then uses.
+    //
+    // Only this field's default is materialised, and only when needed to decide omission (skipped
+    // for `persist` fields without a conditional companion). Each modifier contributes one term, so
+    // the rules stay linear in the number of modifiers rather than combinatorial in them.
+    (@plan $self:ident, $e:ident, $fty:ty, [$($default:expr)?], $fname:ident,
+        [$($flag:ident $(= $fval:literal)?),*], $allowed:ident, $fdefault:ident, $write_field:ident, $len:ident) => {
+        let $allowed = true $( && $crate::lcf_struct!(@allow $e, $flag $(= $fval)?) )*;
+        let forced = $allowed && (false $( || $crate::lcf_struct!(@force $e, $flag $(= $fval)?) )*);
+        let need_default = $allowed
+            && (!forced $( || $crate::lcf_struct!(@companion_needs_default $flag $(= $fval)?) )*);
+        let $fdefault = need_default.then(|| $crate::lcf_struct!(@default $e, $fty $(, $default)?));
+        let $write_field = forced
+            || $fdefault.as_ref().is_some_and(|d| $crate::field::FieldDefault::differs_from(d, &$self.$fname));
+        let need_size = $write_field
+            $( || $crate::lcf_struct!(@companion_needs_size $self, $fdefault, $fname, $flag $(= $fval)?) )*;
+        let $len = if need_size {
+            $crate::field::LcfField::lcf_size(&$self.$fname, $e)
+        } else {
+            0
+        };
+    };
 
     // This field's default: the schema's explicit value, or the type's own.
     //
@@ -586,11 +566,9 @@ macro_rules! lcf_struct {
 /// }
 /// ```
 ///
-/// Writing a 2000 file **skips** 2003-only flags, shifting every later flag down a bit. Reading
-/// does **not** skip them: fields fill in declaration order from consecutive bits, whatever the
-/// engine. So a 2003 bundle written as 2000 and read back does not round-trip its *values*. That
-/// is a liblcf bug, but files in the wild carry it, and reproducing it keeps *bytes* round-tripping.
-/// Do not "fix" this without a corpus to check against.
+/// Every flag keeps its bit position. Writing a 2000 file leaves a 2003-only flag's bit clear rather than
+/// shifting the later flags down, and the width ends at the last flag written for that engine. Reading
+/// fills the flags in declaration order from consecutive bits, whatever the engine.
 #[macro_export]
 macro_rules! lcf_flags {
     (
@@ -658,10 +636,13 @@ macro_rules! lcf_flags {
 
             #[allow(unused_variables)]
             fn lcf_size(&self, engine: $crate::engine::Engine) -> u32 {
+                // Bits keep their position, so the width runs to the last flag written for `engine`.
                 let mut bits = 0u32;
+                let mut index = 0u32;
                 $(
+                    index += 1;
                     if $crate::lcf_flags!(@allow engine $(, $f2k3)?) {
-                        bits += 1;
+                        bits = index;
                     }
                 )*
                 bits.div_ceil(8)
@@ -673,20 +654,23 @@ macro_rules! lcf_flags {
                 sink: &mut S,
                 engine: $crate::engine::Engine,
             ) -> ::core::result::Result<(), S::Error> {
+                // Same positions the reader uses; a skipped flag leaves its bit clear.
+                let width = $crate::field::LcfField::lcf_size(self, engine);
                 let mut byte = 0u8;
                 let mut bit = 0u32;
                 $(
                     if $crate::lcf_flags!(@allow engine $(, $f2k3)?) {
-                        byte |= u8::from(self.$fname) << bit;
-                        bit += 1;
-                        if bit == 8 {
+                        byte |= u8::from(self.$fname) << (bit % 8);
+                    }
+                    bit += 1;
+                    if bit % 8 == 0 {
+                        if bit / 8 <= width {
                             sink.write(&[byte])?;
-                            byte = 0;
-                            bit = 0;
                         }
+                        byte = 0;
                     }
                 )*
-                if bit != 0 {
+                if bit % 8 != 0 && bit.div_ceil(8) <= width {
                     sink.write(&[byte])?;
                 }
                 ::core::result::Result::Ok(())

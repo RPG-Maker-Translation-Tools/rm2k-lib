@@ -164,7 +164,7 @@ macro_rules! integer {
 }
 
 macro_rules! model {
-    ($name:ident, $ty:ty, {$($field:ident => $key:literal,)*}) => {
+    ($name:ident, $ty:ty, $(check $check:ident,)? {$($field:ident => $key:literal,)*}) => {
         impl Bridge for $ty {
             fn export<'py>(&self, types: &Object<'py>) -> PyResult<Object<'py>> {
                 let values: &[Object<'py>] = &[$(self.$field.export(types)?,)*];
@@ -174,10 +174,25 @@ macro_rules! model {
                 if !obj.is_instance(&types.getattr(stringify!($name))?)? {
                     return Err(PyTypeError::new_err(concat!("expected ", stringify!($name))));
                 }
-                Ok(Self { $($field: Bridge::import(&obj.getattr($key)?, types)?,)* })
+                let value = Self { $($field: Bridge::import(&obj.getattr($key)?, types)?,)* };
+                $($check(&value)?;)?
+                Ok(value)
             }
         }
     };
+}
+
+// The rules serde enforces: a value breaking one saves into a file that reads back differently.
+fn check_parameters(value: &Parameters) -> PyResult<()> {
+    value.validate().map_err(PyValueError::new_err)
+}
+
+fn check_event_command(value: &EventCommand<'_>) -> PyResult<()> {
+    value.validate().map_err(PyValueError::new_err)
+}
+
+fn check_move_command(value: &MoveCommand<'_>) -> PyResult<()> {
+    value.validate().map_err(PyValueError::new_err)
 }
 
 impl Bridge for UnknownChunk {
@@ -228,7 +243,6 @@ fn field<'a, 'py, T: LcfField<'a> + Bridge + PartialEq>(args: &mut Args<'a, 'py>
         "count" => T::import(args.value, &args.types)?
             .element_count()
             .into_bound_py_any(py),
-        "heap" => T::import(args.value, &args.types)?.heap_bytes().into_bound_py_any(py),
         "write" => {
             let mut bytes = Vec::new();
             T::import(args.value, &args.types)?.write(&mut bytes, engine).unwrap();
@@ -273,7 +287,6 @@ fn record<'a, 'py, T: LcfStruct<'a> + Bridge + PartialEq>(args: &mut Args<'a, 'p
         "body_size" => T::import(args.value, &args.types)?
             .body_size(engine)
             .into_bound_py_any(py),
-        "default_heap" => T::default_heap_bytes(engine).into_bound_py_any(py),
         _ => field::<T>(args),
     }
 }
@@ -304,7 +317,17 @@ pub fn codec<'py>(
     };
     match (name, op) {
         ("Actor", "setup") => {
-            let mut actor = Actor::import(value, &args.types)?;
+            // Setup pads short curves, so they are imported without the equal-length check.
+            let parameters = value.getattr("parameters")?;
+            let blank = value.py().import("copy")?.call_method1("copy", (value,))?;
+            blank.setattr("parameters", Parameters::default().export(&args.types)?)?;
+            let mut actor = Actor::import(&blank, &args.types)?;
+            macro_rules! curves {
+                ($($curve:ident),*) => {$(
+                    actor.parameters.$curve = Bridge::import(&parameters.getattr(stringify!($curve))?, &args.types)?;
+                )*};
+            }
+            curves!(maxhp, maxsp, attack, defense, spirit, agility);
             actor.setup(args.ctx.engine);
             actor.export(&args.types)
         }

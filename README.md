@@ -61,6 +61,8 @@ Loaders recover from malformed fields by default. Recoveries are _reported_: pas
 
 **Chunks this schema does not know are kept.** real files carry ids from later `RPG_RT` builds, EasyRPG extensions and third-party editors. They are still reported as `DiagKind::UnknownChunk`.
 
+Every load also has a memory budget (`rm2k::cursor::STRUCT_BUDGET`, 64 MiB; about a million event commands in one file). The plain `load_*` functions fail with `ReadError::Strict` when a file exceeds it, instead of returning a shortened value. A `_with` loader keeps what fit and reports `EntryBudgetExhausted`; a `_checked` loader fails like the plain one but still reports to your sink.
+
 ### Serde
 
 Enable `serde` to serialize and deserialize game data. Human-readable formats keep printable ASCII, double backslashes and escape other bytes as `\xNN`. Binary formats receive raw bytes.

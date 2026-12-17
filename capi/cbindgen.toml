@@ -29,3 +29,7 @@ prefix_with_name = true
 # Passed as `uint8_t`, so no signature mentions them.
 [export]
 include = ["Rm2kDbList", "Rm2kEventScope"]
+
+# The load, save, free and header functions of each file type come from one macro.
+[parse.expand]
+crates = ["rm2k-capi"]

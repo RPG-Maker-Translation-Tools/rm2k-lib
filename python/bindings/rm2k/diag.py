@@ -1,8 +1,10 @@
 """Parse contexts own the native read budget and the diagnostic policy."""
 from dataclasses import dataclass
 from enum import Enum, IntEnum
+from threading import local
 
 from . import _native
+from ._native import DIAG_BUDGET, ELEMENT_COST, STRUCT_BUDGET
 
 
 class Engine(IntEnum):
@@ -22,7 +24,7 @@ class Engine(IntEnum):
 
 
 def max_final_level(engine: Engine) -> int:
-    return Engine(engine).pick(50, 99)
+    return _native.max_final_level(Engine(engine))
 
 
 DiagKind = Enum("DiagKind", dict(_native.diag_kinds))  # type: ignore[misc]  # members come from the crate
@@ -73,6 +75,8 @@ class Context:
         self.diagnostics: list[Diagnostic] = []
         self.dropped = 0
         self.latched = None
+        self._base = 0
+        self._elements = 0
         self._native = _native.Context(self.engine, strict)
 
     @property
@@ -81,7 +85,8 @@ class Context:
 
     @property
     def base(self):
-        return self._native.base()
+        """File position of the field payload being read."""
+        return self._base
 
     @property
     def should_abort(self):
@@ -90,7 +95,6 @@ class Context:
     def report(self, struct_name, chunk_id, offset, kind):
         if self.latched is not None:
             raise StrictError(self.latched)
-        from .cursor import DIAG_BUDGET
         total = self.dropped + len(self.diagnostics)
         if total >= DIAG_BUDGET:
             return
@@ -108,18 +112,39 @@ class Context:
         if self.strict:
             raise StrictError(diag)
 
-    def _receive(self, reports=None, owner=None):
+    def _take_element(self):
+        """Counts one custom-record element or unknown chunk against the load's shared budget."""
+        if self._elements >= STRUCT_BUDGET // ELEMENT_COST:
+            return False
+        self._elements += 1
+        return True
+
+    def _receive(self, reports=None, owner=None, shift=0):
         if self.latched is not None:
             raise StrictError(self.latched)
         for offset, chunk_id, name, kind in self._native.drain() if reports is None else reports:
             if owner and name in ("Field", "Chunk", "List"):
                 name = owner
-            self.report(name, chunk_id, offset, kind)
+            self.report(name, chunk_id, offset + shift, kind)
 
     def _codec(self, name, op, value=None, other=None, data=b"", id=0, owner=None, start=0):
         if self.latched is not None:
             raise StrictError(self.latched)
         raw = data if isinstance(data, bytes) else bytes(data)
         result = _native.codec(name, op, value, other, raw, self._native, id, start)
-        self._receive(owner=owner)
+        # These two see only the payload; the others are handed its position.
+        self._receive(owner=owner, shift=self._base if op in ("read", "apply") else 0)
         return result
+
+
+_shared = local()
+
+
+def shared(engine=Engine.R2K) -> Context:
+    """A context for operations that never read, so never report or spend budget: defaults, sizes, writes.
+    One per thread and engine, because the native context may only be used by the thread that made it."""
+    contexts = _shared.__dict__.setdefault("contexts", {})
+    engine = Engine(engine)
+    if engine not in contexts:
+        contexts[engine] = Context(engine)
+    return contexts[engine]

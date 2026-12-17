@@ -123,6 +123,7 @@ fn every_scalar_defaults_to_zero() {
     assert_eq!(<i8 as LcfField>::field_default(Engine::R2K), 0);
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn assert_short_field_keeps_its_default_and_reports<T>(data: &[u8], expected: T)
 where
     T: for<'a> LcfField<'a> + PartialEq + core::fmt::Debug,
@@ -257,4 +258,29 @@ fn read_stream_returns_defaults_immediately_when_already_aborted() {
     let text = SaveEasyRpgText::read_stream(&mut chunks, &mut ctx);
     assert_eq!(text, SaveEasyRpgText::defaults(Engine::R2K));
     assert_eq!(chunks.into_cursor().remaining(), &buf);
+}
+
+#[test]
+fn a_negative_list_count_is_reported_once() {
+    use rm2k::{Ctx, DiagKind, Engine, LcfField, List, UnindexedList, rpg::Actor};
+
+    // Count -1 (8F FF FF FF 7F) followed by a stray byte.
+    let data = [0x8F, 0xFF, 0xFF, 0xFF, 0x7F, 0x01];
+    let mut diag: Vec<rm2k::Diagnostic> = Vec::new();
+    drop(<List<Actor> as LcfField>::read(
+        &data,
+        &mut Ctx::new(Engine::R2K, &mut diag),
+        "T",
+        1,
+    ));
+    assert_eq!(diag.iter().map(|d| d.kind).collect::<Vec<_>>(), [DiagKind::BadVarint]);
+
+    diag.clear();
+    drop(<UnindexedList<Actor> as LcfField>::read(
+        &data,
+        &mut Ctx::new(Engine::R2K, &mut diag),
+        "T",
+        1,
+    ));
+    assert_eq!(diag.iter().map(|d| d.kind).collect::<Vec<_>>(), [DiagKind::BadVarint]);
 }

@@ -101,17 +101,19 @@ impl Reader {
 }
 
 #[pyfunction]
-#[allow(clippy::needless_pass_by_value, clippy::cast_sign_loss)] // PyO3 extracts a list into an owned Vec; LCF encodes signed i32 bits as u32 varints.
+#[allow(clippy::needless_pass_by_value)] // PyO3 extracts a list into an owned Vec.
 pub fn event_command_len(code: i32, indent: i32, string_len: u32, params: Vec<i32>) -> PyResult<u32> {
-    let mut total = u64::from(rm2k::wire::varint_len(code as u32))
-        + u64::from(rm2k::wire::varint_len(indent as u32))
-        + u64::from(rm2k::wire::varint_len(string_len))
-        + u64::from(string_len)
-        + u64::from(rm2k::wire::varint_len(u32::try_from(params.len()).map_err(|_| {
-            pyo3::exceptions::PyOverflowError::new_err("too many parameters")
-        })?));
-    for p in params {
-        total += u64::from(rm2k::wire::varint_len(p as u32));
+    // Five bytes is the longest compressed integer, so this bounds the length before the crate adds it up.
+    let bound = 20 + u64::from(string_len) + 5 * params.len() as u64;
+    if bound > u64::from(u32::MAX) {
+        return Err(pyo3::exceptions::PyOverflowError::new_err(
+            "event command length exceeds u32",
+        ));
     }
-    u32::try_from(total).map_err(|_| pyo3::exceptions::PyOverflowError::new_err("event command length exceeds u32"))
+    Ok(rm2k::event::event_command_len(
+        code,
+        indent,
+        string_len as usize,
+        &params,
+    ))
 }

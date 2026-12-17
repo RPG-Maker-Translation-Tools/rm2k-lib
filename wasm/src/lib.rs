@@ -1,4 +1,5 @@
 #![doc = include_str!("../README.md")]
+#![allow(clippy::float_cmp)]
 
 use rm2k::{Diagnostic, Setup};
 use wasm_bindgen::prelude::*;
@@ -177,41 +178,6 @@ pub fn setup_database(value: &JsValue, engine: Engine) -> Result<JsValue, JsErro
     Ok(out.into())
 }
 
-/// Bytes gathered before each call to a `saveDatabaseStream` callback.
-const STREAM_CHUNK: usize = 0x10000;
-
-struct CallbackSink<'a> {
-    write: &'a js_sys::Function,
-    buffer: Vec<u8>,
-}
-
-impl CallbackSink<'_> {
-    fn flush(&mut self) -> Result<(), JsValue> {
-        if !self.buffer.is_empty() {
-            self.write
-                .call1(&JsValue::NULL, &js_sys::Uint8Array::from(self.buffer.as_slice()))?;
-            self.buffer.clear();
-        }
-        Ok(())
-    }
-}
-
-impl rm2k::Sink for CallbackSink<'_> {
-    type Error = JsValue;
-
-    fn write(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
-        if self.buffer.len() + bytes.len() >= STREAM_CHUNK {
-            self.flush()?;
-        }
-        if bytes.len() >= STREAM_CHUNK {
-            self.write.call1(&JsValue::NULL, &js_sys::Uint8Array::from(bytes))?;
-        } else {
-            self.buffer.extend_from_slice(bytes);
-        }
-        Ok(())
-    }
-}
-
 /// Writes a database like `saveDatabase`, but passes the bytes to `write` as `Uint8Array` chunks
 /// instead of returning one array.
 ///
@@ -227,13 +193,11 @@ pub fn save_database_stream(
     write: &js_sys::Function,
 ) -> Result<(), JsValue> {
     let value: rm2k::rpg::Database<'static> = serde_wasm_bindgen::from_value(value).map_err(to_js_error)?;
-    let mut sink = CallbackSink {
-        write,
-        buffer: Vec::with_capacity(STREAM_CHUNK),
-    };
+    let mut sink =
+        rm2k::ChunkedSink::new(|bytes: &[u8]| write.call1(&JsValue::NULL, &js_sys::Uint8Array::from(bytes)).map(drop));
     let opt = rm2k::SaveOpt { preserve_header };
     rm2k::file::save_database(&value, &mut sink, engine.into(), opt, header)?;
-    sink.flush()
+    sink.finish()
 }
 
 /// A file's header and top-level fields (`{ id, data: Uint8Array }[]`).
@@ -241,6 +205,7 @@ pub fn save_database_stream(
 pub struct Chunks {
     header: js_sys::Uint8Array,
     fields: js_sys::Array,
+    diagnostics: JsValue,
 }
 
 #[wasm_bindgen]
@@ -256,9 +221,16 @@ impl Chunks {
     pub fn fields(&self) -> js_sys::Array {
         self.fields.clone()
     }
+
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn diagnostics(&self) -> JsValue {
+        self.diagnostics.clone()
+    }
 }
 
 /// Lists the top-level fields of a database, map or save without loading it into a model.
+/// Broken framing, such as a truncated field, is returned in `diagnostics`.
 ///
 /// # Errors
 ///
@@ -268,8 +240,8 @@ pub fn walk_chunks(bytes: &[u8]) -> Result<Chunks, JsError> {
     let mut cursor = rm2k::Cursor::new(bytes);
     let header = cursor.lstring().ok_or_else(|| JsError::new("Missing header"))?;
     let header = js_sys::Uint8Array::from(header);
-    let mut sink = rm2k::NullSink;
-    let mut ctx = rm2k::Ctx::new(rm2k::Engine::R2K, &mut sink);
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut ctx = rm2k::Ctx::new(rm2k::Engine::R2K, &mut diagnostics);
     let mut chunks = rm2k::ChunkIter::from_cursor(cursor);
     let fields = js_sys::Array::new();
     let id_key = JsValue::from_str("id");
@@ -280,7 +252,11 @@ pub fn walk_chunks(bytes: &[u8]) -> Result<Chunks, JsError> {
         let _ = js_sys::Reflect::set(&entry, &data_key, &js_sys::Uint8Array::from(chunk.data));
         fields.push(&entry);
     }
-    Ok(Chunks { header, fields })
+    Ok(Chunks {
+        header,
+        fields,
+        diagnostics: diagnostics_to_js(diagnostics)?,
+    })
 }
 
 /// The compressed integer LCF stores every chunk id and length as.
