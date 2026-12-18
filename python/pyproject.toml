@@ -16,4 +16,3 @@ classifiers = ["Private :: Do Not Upload"]
 python-source = "bindings"
 module-name = "rm2k._native"
 profile = "python-dist"
-locked = true

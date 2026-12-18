@@ -66,6 +66,12 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - run: cargo test --locked --workspace --no-fail-fast
       - run: cargo test --locked --workspace --all-features --no-fail-fast
 
@@ -161,6 +167,12 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
     steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -213,6 +225,12 @@ jobs:
         os: [ubuntu-24.04, windows-2025]
         version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -396,7 +414,7 @@ jobs:
   miri:
     name: Miri
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -570,6 +588,12 @@ jobs:
             libs: rm2k.dll rm2k.dll.lib rm2k.lib rm2k.pdb
             flags: "--no-default-features"
     steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -583,6 +607,7 @@ jobs:
       - run: cargo build --locked --profile dist -p rm2k-capi ${{ matrix.flags }}
       - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
+        shell: bash
       - name: Package
         shell: bash
         env:

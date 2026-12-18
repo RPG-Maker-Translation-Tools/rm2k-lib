@@ -1,6 +1,6 @@
-#include "files.h"
-
 #include <rm2k/rm2k.h>
+
+#include "files.h"
 
 static bool rename_actor(uint8_t* bytes, size_t size) {
     Rm2kBytes header, body;
