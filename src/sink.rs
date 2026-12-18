@@ -13,7 +13,7 @@
 //! assert_eq!(out.as_slice(), &[0x81, 0x00]);
 //! ```
 //!
-//! Other destinations include [`CountSink`] for sizing, `Vec<u8>` and [`ChunkedSink`] with `alloc`, and `IoSink` with `std`.
+//! Other destinations include [`CountSink`] for sizing, `Vec<u8>` and `ChunkedSink` with `alloc`, and `IoSink` with `std`.
 
 use crate::error::WriteError;
 

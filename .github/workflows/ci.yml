@@ -50,6 +50,9 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -132,7 +135,7 @@ jobs:
         with:
           target: x86_64-unknown-linux-musl
           manylinux: musllinux_1_2
-          args: --locked --manifest-path python/Cargo.toml --profile python-dist --out wheels --auditwheel check
+          args: --locked --manifest-path python/Cargo.toml --profile python-dist --out wheels --auditwheel repair
       - name: Verify musl wheel on Alpine
         run: |
           python -m pip install abi3audit
@@ -149,6 +152,9 @@ jobs:
   python-wheels:
     name: Python wheel (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -166,7 +172,8 @@ jobs:
           command: build
           target: x86_64
           manylinux: '2_28'
-          args: --locked -m python/Cargo.toml --profile python-dist --out wheels -i ${{ runner.os == 'Windows' && 'python' || 'python3.13' }} --auditwheel check
+          before-script-linux: yum install -y clang
+          args: --locked -m python/Cargo.toml --profile python-dist --out wheels -i ${{ runner.os == 'Windows' && 'python' || 'python3.13' }} --auditwheel repair
       - name: Check wheel tags and license
         shell: bash
         run: |
@@ -196,6 +203,9 @@ jobs:
     needs: python-wheels
     name: CPython ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -248,7 +258,12 @@ jobs:
         with:
           tool: cbindgen,cargo-c
       - run: cargo build --locked -p rm2k-capi --all-features
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      # cbindgen expands macros with `-Zunpretty`, which only nightly accepts.
       - run: cbindgen --config capi/cbindgen.toml --crate rm2k-capi --output target/capi/rm2k/rm2k.h
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.NIGHTLY }}
       # Catches an example that no step below builds.
       - name: Verify C example coverage
         run: |
@@ -271,7 +286,7 @@ jobs:
           done
           target/edit_map tests/fixtures/Map0001.lmu "$RUNNER_TEMP/edited.lmu"
           target/edit_tree_map tests/fixtures/RPG_RT.lmt "$RUNNER_TEMP/edited.lmt"
-          cp tests/fixtures/* "$RUNNER_TEMP"
+          cp -r tests/fixtures/* "$RUNNER_TEMP"
           target/edit_save "$RUNNER_TEMP/Save01.lsd" "$RUNNER_TEMP/edited.lsd"
           target/add_message "$RUNNER_TEMP/Map0001.lmu" "$RUNNER_TEMP/message.lmu"
           target/actor_levels tests/fixtures/RPG_RT.ldb
@@ -346,7 +361,7 @@ jobs:
       - name: Run Node.js example
         run: |
           node wasm/examples/basic.mjs tests/fixtures/RPG_RT.ldb target/edited.ldb
-          cp tests/fixtures/* "$RUNNER_TEMP"
+          cp -r tests/fixtures/* "$RUNNER_TEMP"
           node wasm/examples/edit_map.mjs "$RUNNER_TEMP/Map0001.lmu" "$RUNNER_TEMP/map.out"
           node wasm/examples/edit_tree_map.mjs "$RUNNER_TEMP/RPG_RT.lmt" "$RUNNER_TEMP/tree.out"
           node wasm/examples/edit_save.mjs "$RUNNER_TEMP/Save01.lsd" "$RUNNER_TEMP/save.out"
@@ -399,6 +414,8 @@ jobs:
     name: AddressSanitizer
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_PANIC: unwind
     steps:
       - uses: actions/checkout@v7
         with:
@@ -524,6 +541,9 @@ jobs:
   dist:
     name: C archive (${{ matrix.target }}, ${{ matrix.variant }})
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -561,8 +581,13 @@ jobs:
         with:
           tool: cbindgen
       - run: cargo build --locked --profile dist -p rm2k-capi ${{ matrix.flags }}
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - name: Package
         shell: bash
+        env:
+          # cbindgen expands macros with `-Zunpretty`, which only nightly accepts.
+          RUSTUP_TOOLCHAIN: ${{ env.NIGHTLY }}
         run: |
           mkdir -p stage/include/rm2k stage/lib
           cbindgen --config capi/cbindgen.toml --crate rm2k-capi --output stage/include/rm2k/rm2k.h
@@ -580,6 +605,7 @@ jobs:
     timeout-minutes: 35
     env:
       RUSTFLAGS: -Zsanitizer=thread
+      CARGO_PROFILE_DEV_PANIC: unwind
     steps:
       - uses: actions/checkout@v7
         with:
