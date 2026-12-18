@@ -328,7 +328,7 @@ jobs:
       - name: C test against the installed library
         run: |
           PREFIX="$RUNNER_TEMP/capi-install"
-          cargo cinstall --locked -p rm2k-capi --prefix="$PREFIX" --libdir="$PREFIX/lib"
+          cargo +"$NIGHTLY" cinstall --locked -p rm2k-capi --prefix="$PREFIX" --libdir="$PREFIX/lib"
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
           clang -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags rm2k) capi/tests/c_api.c $(pkg-config --libs rm2k) -o "$RUNNER_TEMP/capi_installed"
           LD_LIBRARY_PATH="$PREFIX/lib" "$RUNNER_TEMP/capi_installed"
