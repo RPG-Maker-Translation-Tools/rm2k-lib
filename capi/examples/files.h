@@ -1,4 +1,6 @@
 /* File helpers shared by the examples. */
+#include <rm2k/rm2k.h>
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>

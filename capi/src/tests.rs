@@ -231,6 +231,7 @@ fn every_kind_name_matches_its_diag_kind() {
     }
 }
 
+#[cfg_attr(miri, ignore)]
 #[test]
 fn a_spent_budget_fails_the_load_with_or_without_a_collector() {
     // A million empty events, each two bytes, exceed the struct budget.

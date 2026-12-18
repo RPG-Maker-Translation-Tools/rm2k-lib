@@ -461,7 +461,7 @@ jobs:
           cbindgen --config capi/cbindgen.toml --crate rm2k-capi --output target/capi/rm2k/rm2k.h
           clang -std=c11 -Wall -Wextra -Werror -fsanitize=address -Itarget/capi capi/tests/c_api.c target/x86_64-unknown-linux-gnu/debug/librm2k.a -lpthread -ldl -lm -o target/capi/c_api_asan
           target/capi/c_api_asan
-          cargo build -Zbuild-std=core,alloc --locked --target x86_64-unknown-linux-gnu --no-default-features -p rm2k-capi --target-dir target/nostd-asan
+          CARGO_PROFILE_DEV_PANIC=abort cargo build -Zbuild-std=core,alloc --locked --target x86_64-unknown-linux-gnu --no-default-features -p rm2k-capi --target-dir target/nostd-asan
           clang -std=c11 -Wall -Wextra -Werror -fsanitize=address -Itarget/capi capi/tests/c_api.c target/nostd-asan/x86_64-unknown-linux-gnu/debug/librm2k.a -lpthread -ldl -lm -o target/capi/c_api_nostd_asan
           target/capi/c_api_nostd_asan
 
@@ -605,7 +605,9 @@ jobs:
         with:
           tool: cbindgen
       - run: cargo build --locked --profile dist -p rm2k-capi ${{ matrix.flags }}
+      # pwsh is the Windows default, where "$GITHUB_ENV" is empty.
       - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
+        shell: bash
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
         shell: bash
       - name: Package

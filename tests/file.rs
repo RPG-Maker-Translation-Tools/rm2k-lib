@@ -288,6 +288,8 @@ fn truncated_header_reports_where_the_input_ran_out() {
     assert_eq!(load_database(&[]).unwrap_err(), ReadError::UnexpectedEof { offset: 0 });
 }
 
+// Saves and loads 1,100,000 event commands; too slow under Miri, and the budget is plain safe code.
+#[cfg_attr(miri, ignore)]
 #[test]
 fn a_file_over_the_load_budget_fails_the_plain_loader_but_not_the_lenient_one() {
     use rm2k::{DbStr, EventCommand, rpg::CommonEvent};
@@ -323,6 +325,8 @@ fn map_with_unknown_chunks(count: usize) -> Vec<u8> {
     buf
 }
 
+// Loads 70,000 unknown chunks twice; too slow under Miri, and the budget is plain safe code.
+#[cfg_attr(miri, ignore)]
 #[test]
 fn spending_the_diagnostic_budget_alone_does_not_fail_a_plain_load() {
     // The 65,536th report is relabelled `EntryBudgetExhausted`, but every chunk was kept.
@@ -340,6 +344,8 @@ fn spending_the_diagnostic_budget_alone_does_not_fail_a_plain_load() {
     assert_eq!(diag.len(), 65_536);
 }
 
+// Builds two million elements; too slow under Miri, and the budget is plain safe code.
+#[cfg_attr(miri, ignore)]
 #[test]
 fn a_checked_load_fails_on_dropped_data_but_still_reports() {
     // One byte per element, so two million of them exceed the struct budget.

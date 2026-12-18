@@ -323,7 +323,12 @@ fn main() {
         };
         schema.register(ty, &rust);
     }
-    let path = "bindings/rm2k/rpg/__init__.py";
+    // The sdist hoists `bindings` next to pyproject.toml, one level above this package.
+    let path = if PathBuf::from("../bindings").is_dir() {
+        "../bindings/rm2k/rpg/__init__.py"
+    } else {
+        "bindings/rm2k/rpg/__init__.py"
+    };
     println!("cargo:rerun-if-env-changed=RM2K_GENERATE");
     println!("cargo:rerun-if-changed={path}");
     if !fs::read_to_string(path).is_ok_and(|text| text.replace("\r\n", "\n") == schema.python) {
