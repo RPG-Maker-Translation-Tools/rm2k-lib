@@ -13,8 +13,6 @@ maturin develop -m python/Cargo.toml --profile python-dev
 python -m unittest discover -s python/tests
 ```
 
-After changing a Rust schema, set `RM2K_GENERATE=1` for `cargo check -p rm2k-python` to regenerate the classes.
-
 ## Usage
 
 [`basic.py`](examples/basic.py) - Rename the first actor and load the saved database back.
@@ -37,7 +35,7 @@ Use `Cursor.chunks` to scan fields without loading a model. A record reader can 
 
 Pass a binary writer to `dump` to avoid buffering the complete file. See [streaming a database](examples/stream_save.py).
 
-The API is documented on its declarations in [`bindings/rm2k`](bindings/rm2k/__init__.py).
+See the [typed package](bindings/rm2k/) and [native declarations](bindings/rm2k/_native.pyi) for the full API.
 
 ## License
 

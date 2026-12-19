@@ -4,7 +4,7 @@ WebAssembly bindings for [`rm2k-lib`](..).
 
 ## Installation
 
-For browsers, extract `rm2k-wasm.tar.gz` from [Releases](https://github.com/RPG-Maker-Translation-Tools/rm2k-lib/releases/latest) into `wasm/pkg/`. To build either target from the repository root, use [wasm-pack](https://github.com/wasm-bindgen/wasm-pack).
+For browsers, extract `rm2k-web-wasm32-unknown-unknown.tar.gz` from [Releases](https://github.com/RPG-Maker-Translation-Tools/rm2k-lib/releases/latest) into `wasm/pkg/`. To build either target from the repository root, use [wasm-pack](https://github.com/wasm-bindgen/wasm-pack).
 
 ```sh
 wasm-pack build wasm --release --target web
@@ -22,16 +22,7 @@ See the [examples](examples/README.md) and [tests](tests/README.md) for commands
 
 ### Edit a database
 
-Edit the returned `value` and supply the original header when saving. Parsing and serialization failures throw JavaScript errors.
-
-```js
-const db = api.loadDatabase(bytes);
-const value = db.value;
-if (value.actors.length) value.actors[0].name = "Hero";
-const engine = api.engineFromLdbId(value.system.ldb_id);
-const edited = api.saveDatabase(value, engine, true, db.header);
-db.free();
-```
+Edit the `value` returned by `loadDatabase`. Use `engineFromLdbId(value.system.ldb_id)` and the original header when calling `saveDatabase`. Parsing and serialization failures throw JavaScript errors.
 
 ### Edit maps and saves
 

@@ -4,7 +4,7 @@ C bindings for [`rm2k-lib`](..).
 
 ## Installation
 
-Download the `std` or `nostd` archive for your platform (`rm2k-<target>-<std|nostd>.tar.gz`) from [Releases](https://github.com/RPG-Maker-Translation-Tools/rm2k-lib/releases/latest), or install from the repository root with [cargo-c](https://github.com/lu-zero/cargo-c).
+Download the `std` or `nostd` archive for your platform (`rm2k-<std|nostd>-<target>.tar.gz`) from [Releases](https://github.com/RPG-Maker-Translation-Tools/rm2k-lib/releases/latest), or install from the repository root with [cargo-c](https://github.com/lu-zero/cargo-c).
 
 ```sh
 cargo cinstall --release -p rm2k-capi --prefix=/usr/local
@@ -25,17 +25,7 @@ See the [examples](examples/README.md) and [tests](tests/README.md) for commands
 
 ### Edit a database
 
-Load a database from a byte buffer. A failed load or save returns `NULL`. Pass the original engine and preserve the header when round-tripping.
-
-```c
-Rm2kDatabase* db = rm2k_database_load(bytes, size, NULL, NULL);
-if (db) {
-    size_t length = 0;
-    uint8_t* edited = rm2k_database_save(db, rm2k_database_engine(db), true, &length);
-    if (edited) rm2k_buffer_free(edited, length);
-    rm2k_database_free(db);
-}
-```
+Load the byte buffer with `rm2k_database_load`. To keep the original engine and header, call `rm2k_database_save(db, rm2k_database_engine(db), true, &length)`. A failed load or save returns `NULL`.
 
 ### Edit maps and saves
 

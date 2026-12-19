@@ -3,8 +3,11 @@ name = "rm2k-python"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+authors.workspace = true
+description.workspace = true
 readme = "README.md"
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [lib]

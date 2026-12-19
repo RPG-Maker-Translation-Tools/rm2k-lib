@@ -404,11 +404,11 @@ jobs:
         run: |
           cp LICENSE.md wasm/pkg/
           rm -f wasm/pkg/.gitignore
-          tar -czf rm2k-wasm.tar.gz -C wasm/pkg .
+          tar -czf rm2k-web-wasm32-unknown-unknown.tar.gz -C wasm/pkg .
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-wasm
-          path: rm2k-wasm.tar.gz
+          name: dist-web-wasm32-unknown-unknown
+          path: rm2k-web-wasm32-unknown-unknown.tar.gz
           if-no-files-found: error
 
   miri:
@@ -620,11 +620,11 @@ jobs:
           cbindgen --config capi/cbindgen.toml --crate rm2k-capi --output stage/include/rm2k/rm2k.h
           for lib in ${{ matrix.libs }}; do cp "target/dist/$lib" stage/lib/; done
           cp LICENSE.md stage/
-          tar -czf "rm2k-${{ matrix.target }}-${{ matrix.variant }}.tar.gz" -C stage .
+          tar -czf "rm2k-${{ matrix.variant }}-${{ matrix.target }}.tar.gz" -C stage .
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-${{ matrix.target }}-${{ matrix.variant }}
-          path: rm2k-${{ matrix.target }}-${{ matrix.variant }}.tar.gz
+          name: dist-${{ matrix.variant }}-${{ matrix.target }}
+          path: rm2k-${{ matrix.variant }}-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   tsan:

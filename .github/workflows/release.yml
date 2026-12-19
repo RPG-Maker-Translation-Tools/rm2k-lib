@@ -56,11 +56,11 @@ jobs:
 
           | Archive | Contents |
           | --- | --- |
-          | `rm2k-x86_64-unknown-linux-gnu-std.tar.gz` | Linux x86_64 C library with `std`: `librm2k.so`, `librm2k.a`, `include/rm2k/rm2k.h` |
-          | `rm2k-x86_64-unknown-linux-gnu-nostd.tar.gz` | The same Linux C library without `std` |
-          | `rm2k-x86_64-pc-windows-msvc-std.tar.gz` | Windows x86_64 C library with `std`: `rm2k.dll`, `rm2k.dll.lib`, `rm2k.lib`, `rm2k.pdb`, header |
-          | `rm2k-x86_64-pc-windows-msvc-nostd.tar.gz` | The same Windows C library without `std` |
-          | `rm2k-wasm.tar.gz` | Wasm package for `--target web` |
+          | `rm2k-std-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64 C library with `std`: `librm2k.so`, `librm2k.a`, `include/rm2k/rm2k.h` |
+          | `rm2k-nostd-x86_64-unknown-linux-gnu.tar.gz` | The same Linux C library without `std` |
+          | `rm2k-std-x86_64-pc-windows-msvc.tar.gz` | Windows x86_64 C library with `std`: `rm2k.dll`, `rm2k.dll.lib`, `rm2k.lib`, `rm2k.pdb`, header |
+          | `rm2k-nostd-x86_64-pc-windows-msvc.tar.gz` | The same Windows C library without `std` |
+          | `rm2k-web-wasm32-unknown-unknown.tar.gz` | Wasm package for `--target web` |
           | `rm2k-*.tar.gz` | Python source distribution |
 
           For standard CPython 3.10+ on x86-64, download the `win_amd64`, `manylinux_2_28_x86_64`, or `musllinux_1_2_x86_64` wheel and run `python -m pip install <downloaded-wheel.whl>`.
