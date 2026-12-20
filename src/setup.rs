@@ -1,22 +1,17 @@
-//! `RPG_RT`'s post-load fixups, as an explicit opt-in.
+//! Resolve actor defaults for gameplay.
 //!
-//! Three `Actor` fields (see the [schema docs](crate::schema) for why the schema stores `-1`
-//! for them rather than a real value) get resolved to the engine's actual default by
-//! [`Setup::setup`], which then also pads the actor's six stat curves out to the engine's
-//! maximum level.
+//! [`Setup::setup`] fills in missing level and experience settings and pads stat
+//! curves to [`max_final_level`]. Call it on one [`Actor`] or a whole [`Database`].
+//! Skip it for byte-exact edits because it changes the stored values.
 //!
-//! Not automatic: padding the curves **changes the file**. `Parameters` is `persist`, so it is
-//! always written back at whatever length padding left it. Running this on load would make
-//! load/save non-idempotent.
-//!
-//! Byte-exactness is this crate's bar, so the fixup is separate. Call it for values a game engine
-//! can run on; skip it when editing files and writing back exactly what you read.
+//! For example, RPG Maker 2003 gives an actor with no explicit level cap a limit of 99.
 //!
 //! ```
-//! # use rm2k::{rpg::Database, setup::Setup, Engine, LcfStruct};
-//! # let mut db = Database::defaults(Engine::R2K);
-//! // Reading a game: resolve the sentinels first.
-//! db.setup(Engine::R2K);
+//! use rm2k::{Engine, LcfStruct, Setup, rpg::Actor};
+//!
+//! let mut actor = Actor::defaults(Engine::R2K3);
+//! actor.setup(Engine::R2K3);
+//! assert_eq!(actor.final_level, 99);
 //! ```
 
 use crate::{

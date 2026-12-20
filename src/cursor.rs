@@ -1,12 +1,22 @@
-//! Position tracking and chunk framing over a borrowed byte slice.
+//! Read individual fields without loading a whole file.
 //!
-//! Every LCF chunk is length-prefixed, so [`ChunkIter`] slices each field's payload as a
-//! `&'a [u8]` bounded to that chunk before the field sees it. A field that misreads its payload
-//! cannot reach the next chunk's bytes: malformed input is contained, not just detected.
+//! [`Cursor::lstring`] reads the file header and leaves the cursor at the body.
+//! For a map, database or save, [`ChunkIter::from_cursor`] then walks the fields
+//! in file order. Use [`ChunkIter::find`] when you know the field ID.
 //!
-//! Every read goes through `slice::get`, returning `None` at end of input. No `get_unchecked` or
-//! `transmute` anywhere in the decode path: the input is untrusted, and a mispredicted branch
-//! costs less than a CVE.
+//! Here the first field is the map width, stored as a compressed integer.
+//!
+//! ```
+//! use rm2k::{ChunkIter, Ctx, Cursor, Engine, NullSink, wire};
+//!
+//! let mut input = Cursor::new(b"\x0aLcfMapUnit\x02\x01\x14\x00");
+//! assert_eq!(input.lstring(), Some(wire::LMU_HEADER));
+//!
+//! let mut fields = ChunkIter::from_cursor(input);
+//! let width = fields.next(&mut Ctx::new(Engine::R2K, &mut NullSink), "Map").unwrap();
+//! assert_eq!(width.id, 2);
+//! assert_eq!(width.cursor().varint().unwrap().value, 20);
+//! ```
 
 use crate::{
     diag::{DiagKind, DiagSink, Diagnostic},
@@ -27,6 +37,7 @@ use crate::{
 pub struct Ctx<'d> {
     pub engine: Engine,
     diag: &'d mut dyn DiagSink,
+    budget_hit: Option<Diagnostic>,
     reports_left: u32,
     #[cfg(feature = "alloc")]
     budget: Budget,
@@ -44,7 +55,7 @@ pub const ENTRY_BUDGET: u64 = 1 << 20;
 /// Most memory, in bytes, one load may take for struct-list elements, event and move commands and
 /// unknown chunks: 64 MiB.
 ///
-/// Each is charged its inline `size_of`, plus what a list element's schema defaults allocate, so a crafted file cannot turn a byte or two into tens or
+/// Each is charged its inline `size_of`, plus what a list element's schema defaults allocate or an event command's parameters take, so a crafted file cannot turn a byte or two into tens or
 /// hundreds of bytes each without limit. Real files sit far below it.
 pub const STRUCT_BUDGET: u64 = 1 << 26;
 
@@ -66,6 +77,7 @@ impl<'d> Ctx<'d> {
         Self {
             engine,
             diag,
+            budget_hit: None,
             reports_left: DIAG_BUDGET,
             #[cfg(feature = "alloc")]
             budget: Budget {
@@ -128,6 +140,16 @@ impl<'d> Ctx<'d> {
     /// Record a recoverable problem, up to [`DIAG_BUDGET`] of them.
     #[inline]
     pub fn report(&mut self, struct_name: &'static str, chunk_id: u32, offset: u32, kind: DiagKind) {
+        // Callers report this kind only after a budget refused data, unlike the substitution below, which
+        // drops nothing but later diagnostics.
+        if kind == DiagKind::EntryBudgetExhausted && self.budget_hit.is_none() {
+            self.budget_hit = Some(Diagnostic {
+                offset,
+                chunk_id,
+                struct_name,
+                kind,
+            });
+        }
         let kind = match self.reports_left {
             0 => return,
             1 => DiagKind::EntryBudgetExhausted,
@@ -140,6 +162,14 @@ impl<'d> Ctx<'d> {
             struct_name,
             kind,
         });
+    }
+
+    /// The first report of data dropped because a load budget ran out, if any. Unlike the final
+    /// [`DIAG_BUDGET`] diagnostic, it means the loaded value is missing something.
+    #[must_use]
+    #[inline]
+    pub const fn budget_hit(&self) -> Option<Diagnostic> {
+        self.budget_hit
     }
 
     /// Whether the sink has asked parsing to stop (strict mode).
@@ -220,7 +250,7 @@ impl<'a> Cursor<'a> {
     #[inline]
     pub fn remaining(&self) -> &'a [u8] {
         // `pos` never exceeds `buf.len()`: every advance goes through a checked `take`.
-        self.buf.get(self.pos..).unwrap_or(&[])
+        &self.buf[self.pos..]
     }
 
     /// How many bytes are left.
@@ -281,18 +311,15 @@ impl<'a> Cursor<'a> {
     #[inline]
     pub fn varint_lenient(&mut self, ctx: &mut Ctx<'_>, struct_name: &'static str, chunk_id: u32) -> i32 {
         let offset = self.offset();
-        match self.varint() {
-            Some(v) => {
-                if v.overflow {
-                    ctx.report(struct_name, chunk_id, offset, DiagKind::BadVarint);
-                }
-                v.value as i32
+        if let Some(v) = self.varint() {
+            if v.overflow {
+                ctx.report(struct_name, chunk_id, offset, DiagKind::BadVarint);
             }
-            None => {
-                self.pos = self.buf.len();
-                ctx.report(struct_name, chunk_id, offset, DiagKind::ShortChunk);
-                0
-            }
+            v.value as i32
+        } else {
+            self.pos = self.buf.len();
+            ctx.report(struct_name, chunk_id, offset, DiagKind::ShortChunk);
+            0
         }
     }
 
@@ -541,7 +568,9 @@ impl<'a> ChunkIter<'a> {
             }
             Some(v) => v.value,
             None => {
-                // The buffer is not empty, so this is an id cut short.
+                // The buffer is not empty, so this is an id cut short. Consume the incomplete
+                // varint so `check_consumed` does not also report `TrailingBytes`.
+                self.cur.skip(usize::MAX);
                 ctx.report(struct_name, 0, id_offset, DiagKind::ShortChunk);
                 self.done = true;
                 return None;
@@ -564,6 +593,7 @@ impl<'a> ChunkIter<'a> {
             }
             Some(v) => v.value as usize,
             None => {
+                self.cur.skip(usize::MAX);
                 ctx.report(struct_name, id, len_offset, DiagKind::ShortChunk);
                 self.done = true;
                 return None;
@@ -571,13 +601,12 @@ impl<'a> ChunkIter<'a> {
         };
 
         let offset = self.cur.offset();
-        let data = match self.cur.take(len) {
-            Some(data) => data,
-            None => {
-                ctx.report(struct_name, id, offset, DiagKind::ChunkOverrun);
-                self.done = true;
-                self.cur.take_rest()
-            }
+        let data = if let Some(data) = self.cur.take(len) {
+            data
+        } else {
+            ctx.report(struct_name, id, offset, DiagKind::ChunkOverrun);
+            self.done = true;
+            self.cur.take_rest()
         };
 
         Some(Chunk { id, data, offset })
@@ -644,7 +673,7 @@ impl<'a> ListWalker<'a> {
         }
     }
 
-    /// How many elements the list declared and has not yielded yet.
+    /// How many elements remain to be yielded (clamped to what the buffer can hold).
     #[must_use]
     #[inline]
     pub const fn remaining(&self) -> u32 {

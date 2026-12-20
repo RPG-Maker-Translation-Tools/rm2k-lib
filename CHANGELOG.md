@@ -1,3 +1,78 @@
+## 2.1.0 [Unreleased]
+
+### Added
+
+- Added `ChunkedSink`, which batches writes for a callback.
+- Added `load_*_checked`, which fail like the plain loaders when a load budget drops data but still report to a sink.
+- Added `validate` to `Parameters`, `EventCommand` and `MoveCommand`.
+
+### Changed
+
+- Typed `Skill::easyrpg_hp_type` (`SkillHpType`) with its enum newtype.
+- Typed `SavePicture::easyrpg_type` (`SavePictureEasyRpgType`) with its enum newtype.
+- Typed `SaveEventExecFrame::maniac_event_info` (`EventPageManiacEventInfo`) with its enum newtype.
+- Typed `BattlerAnimationItemSkill::pose` (`enums::BattlerAnimationPose`) with its enum newtype.
+- Avoided allocating heap defaults for `persist` fields during `body_size`/`write_body`.
+- Eliminated double allocation when deserializing `BitArray` via `serde`.
+- Charged an event command's parameters to the load's memory budget.
+- The plain `load_*` functions now fail with `ReadError::Strict` when a file exhausts the load's memory budget, instead of returning a silently shortened value. The `_with` loaders still keep what fit.
+- `ChunkedSink::new` no longer allocates its 64 KiB buffer up front.
+- Avoided heap allocations for `System` and `SaveActor`/`SaveMapInfo` `Packed` defaults during sizing, writing, and budget checks.
+
+### Fixed
+
+- Fixed the plain `load_*` functions failing a file that lost nothing but hit the 65,536 diagnostic limit.
+- Fixed the C loaders returning a truncated value when a load budget ran out. They now return `RM2K_ERROR_STRICT`.
+- Fixed the C library's allocator copying on every `realloc` when no host allocator is registered.
+- Fixed the `lcf_flags!` docs describing bits that shift down.
+- Fixed `CommandLists` reporting a broken list element twice.
+- Fixed `wire::decode_varint` and `wire::decode_varint64` silently dropping high bits on 5-byte values above `u32::MAX` and 10-byte values above `u64::MAX` instead of setting `overflow`.
+- Fixed `SavePicture::flags` writing an empty chunk under `Engine::R2K`, which cleared all picture flags on reload.
+- Fixed `TreeMap::read_inline` bypassing `STRUCT_BUDGET` on `tree_order`.
+- Fixed `TreeMap::read_inline` pushing phantom `0` node IDs when truncated mid-list.
+- Fixed `StrictSink` aborts being ignored inside `EventCommandList`, `MoveCommandList` and `StrList` loops.
+- Fixed `StrictSink` reporting `BadVarint` when a file's header-length varint overflows.
+- Fixed `Parameters::read` emitting 6-7 duplicate `RaggedArray` diagnostics on ragged payloads.
+- Fixed `Equipment::read` reporting `ShortChunk` instead of `TrailingBytes` on overlong payloads.
+- Fixed `UnknownChunks` skipping any manually added chunk with `id == 0` on save so it cannot terminate the stream early.
+- Fixed `STRUCT_BUDGET` not counting nested structs' default heap allocations.
+- Fixed `ChunkIter::next` leaving incomplete varint header bytes unconsumed on `ShortChunk`, which caused a duplicate `TrailingBytes` diagnostic on truncated files and nested structs.
+- Fixed `LcfStruct::read_stream` skipping duplicate-chunk checks on custom `lcf_struct!` IDs `>= 256`.
+- Fixed `LcfStruct::read_stream` leaking `Ctx::base` across calls.
+- Fixed `List` and `UnindexedList` reporting `TrailingBytes` on top of `BadVarint` for a negative element count.
+- Fixed `lcf_flags!` packing the remaining flags downward when a 2003-only flag is not last. Bits now keep their position, as the reader assumes.
+
+### C API
+
+- Added `rm2k_map_set_page_trigger` to the C API.
+- Added `rm2k_database_setup` to the C API.
+- Added `rm2k_database_actor_final_level` to the C API.
+- Added `rm2k_database_write` to the C API, which calls `write` in chunks of about 64 KiB.
+- Added `rm2k_map_insert_command` to the C API.
+- Added `rm2k_save_gold` to the C API.
+- Added `rm2k_save_set_gold` to the C API.
+- Added `rm2k_encode_varint` to the C API.
+- Added `rm2k_decode_varint` to the C API.
+- Callers must synchronize allocator registration and panic handler changes with library use.
+- `rm2k_set_allocator` accepts one callback pair in both builds.
+- `rm2k_set_allocator` returns `false` for missing callbacks or repeat calls.
+- `rm2k_set_panic_handler(NULL)` restores the default without `std`.
+- Fixed the C `_init` functions leaving their walker uninitialized when they failed.
+- Fixed C API undefined behaviour when writing to uninitialized out-pointers.
+- Fixed C API undefined behaviour when passing `NULL` to `rm2k_set_allocator`/`rm2k_set_panic_handler`.
+
+### WASM
+
+- Added `setupDatabase` to the WASM bindings.
+- Added `saveDatabaseStream` to the WASM bindings.
+- Added `walkChunks` to the WASM bindings.
+- Added `encodeVarint` to the WASM bindings.
+- Added `decodeVarint` to the WASM bindings.
+
+### Python
+
+- Added Python bindings.
+
 ## 2.0.0
 
 - Added `rm2k_set_panic_handler`. The `no_std` C API no longer hardcodes CPU traps on panic; without a handler, it aborts on hosted targets and spins on bare metal.

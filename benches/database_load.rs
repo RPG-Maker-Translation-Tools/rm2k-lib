@@ -37,7 +37,7 @@ fn bench_database(c: &mut Criterion) {
                 rm2k::SaveOpt::default(),
                 loaded.header,
             );
-            black_box(out.len())
+            black_box(out.as_slice());
         });
     });
 }
@@ -66,7 +66,7 @@ fn bench_maps(c: &mut Criterion) {
     group.bench_function("one full pass", |b| {
         b.iter(|| {
             for bytes in &map_bytes {
-                let _ = file::load_map(black_box(bytes)).unwrap();
+                black_box(file::load_map(black_box(bytes)).unwrap());
             }
         });
     });

@@ -1,4 +1,4 @@
-use rm2k::{Engine, SaveOpt, diag::Diagnostic, file};
+use rm2k::{Engine, SaveOpt, file};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -31,91 +31,64 @@ fn first_difference(a: &[u8], b: &[u8]) -> usize {
         .unwrap_or_else(|| a.len().min(b.len()))
 }
 
-/// Round-trip one file under a given engine, returning the re-serialised bytes.
-///
-/// `LDB` recovers its engine from `system.ldb_id`; the other three formats carry no such marker,
-/// so the caller tries both and keeps whichever reproduces the input.
-fn round_trip(path: &Path, bytes: &[u8], engine: Engine, diag: &mut Vec<Diagnostic>) -> Option<Vec<u8>> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    let opt = SaveOpt { preserve_header: true };
-    let mut out = Vec::with_capacity(bytes.len());
-
-    match ext.as_str() {
-        "ldb" => {
-            let loaded = file::load_database_with(bytes, diag).ok()?;
-            file::save_database(&loaded.value, &mut out, engine, opt, loaded.header).ok()?;
-        }
-        "lmu" => {
-            let loaded = file::load_map_with(bytes, diag).ok()?;
-            file::save_map(&loaded.value, &mut out, engine, opt, loaded.header).ok()?;
-        }
-        "lmt" => {
-            let loaded = file::load_tree_map_with(bytes, diag).ok()?;
-            file::save_tree_map(&loaded.value, &mut out, engine, opt, loaded.header).ok()?;
-        }
-        "lsd" => {
-            let loaded = file::load_save_with(bytes, diag).ok()?;
-            file::save_save(&loaded.value, &mut out, engine, opt, loaded.header).ok()?;
-        }
-        _ => return None,
-    }
-    Some(out)
-}
-
-/// The engine to try first: an LDB says which it is, everything else has to be guessed.
-fn preferred_engine(path: &Path, bytes: &[u8]) -> Engine {
-    if path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-        == Some("ldb")
-    {
-        if let Ok(loaded) = file::load_database(bytes) {
-            return Engine::from_ldb_id(loaded.value.system.ldb_id);
-        }
-    }
-    Engine::R2K
-}
-
 fn check(path: &Path, tally: &mut Tally) -> Outcome {
     let Ok(bytes) = std::fs::read(path) else {
         return Outcome::Failed("could not read".into());
     };
-
-    let first = preferred_engine(path, &bytes);
-    let second = if first == Engine::R2K {
-        Engine::R2K3
-    } else {
-        Engine::R2K
+    let Some(ext) = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase) else {
+        return Outcome::Failed("parse failed".into());
     };
 
-    let mut best: Option<(Engine, Vec<u8>)> = None;
-    for engine in [first, second] {
-        let mut diag = Vec::new();
-        let Some(out) = round_trip(path, &bytes, engine, &mut diag) else {
-            return Outcome::Failed("parse failed".into());
-        };
-        // Both attempts load the same bytes, so only the first one's problems are counted.
-        if best.is_none() {
+    let mut diag = Vec::new();
+    let opt = SaveOpt { preserve_header: true };
+
+    macro_rules! check_format {
+        ($load:path, $save:path, $preferred:expr) => {{
+            let Ok(loaded) = $load(&bytes, &mut diag) else {
+                return Outcome::Failed("parse failed".into());
+            };
             for d in &diag {
                 *tally.diagnostics.entry(d.kind.as_str()).or_default() += 1;
             }
-        }
-        if out == bytes {
-            return Outcome::Exact(engine);
-        }
-        if best.is_none() {
-            best = Some((engine, out));
-        }
+            let first = $preferred(&loaded.value);
+            let second = if first == Engine::R2K {
+                Engine::R2K3
+            } else {
+                Engine::R2K
+            };
+            let mut best: Option<(Engine, Vec<u8>)> = None;
+            for engine in [first, second] {
+                let mut out = Vec::with_capacity(bytes.len());
+                if $save(&loaded.value, &mut out, engine, opt, loaded.header).is_err() {
+                    return Outcome::Failed("parse failed".into());
+                }
+                if out == bytes {
+                    return Outcome::Exact(engine);
+                }
+                if best.is_none() {
+                    best = Some((engine, out));
+                }
+            }
+            let (engine, out) = best.expect("at least one attempt ran");
+            Outcome::Differs {
+                engine,
+                at: first_difference(&bytes, &out),
+                original: bytes.len(),
+                produced: out.len(),
+            }
+        }};
     }
 
-    let (engine, out) = best.expect("at least one attempt ran");
-    Outcome::Differs {
-        engine,
-        at: first_difference(&bytes, &out),
-        original: bytes.len(),
-        produced: out.len(),
+    match ext.as_str() {
+        "ldb" => check_format!(
+            file::load_database_with,
+            file::save_database,
+            |db: &rm2k::rpg::Database<'_>| { Engine::from_ldb_id(db.system.ldb_id) }
+        ),
+        "lmu" => check_format!(file::load_map_with, file::save_map, |_| Engine::R2K),
+        "lmt" => check_format!(file::load_tree_map_with, file::save_tree_map, |_| Engine::R2K),
+        "lsd" => check_format!(file::load_save_with, file::save_save, |_| Engine::R2K),
+        _ => Outcome::Failed("parse failed".into()),
     }
 }
 

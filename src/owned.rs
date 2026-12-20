@@ -1,18 +1,16 @@
-//! Detaching a loaded file from the buffer it borrows.
+//! Keep loaded data after dropping the input buffer.
 //!
-//! Loading is zero-copy: a `Database<'a>` holds `&'a [u8]` slices pointing into the bytes you
-//! read off disk, so parsing a 4 MB `RPG_RT.ldb` copies none of its text.
+//! Loaders borrow text from the input. Call [`IntoOwned::into_owned`] on the
+//! loaded value when returning it from a function that owns the bytes. If you
+//! also need the original header, copy it separately with `db.header.to_vec()`.
 //!
 //! ```
-//! # use rm2k::{file, rpg::Database, owned::IntoOwned, Engine, SaveOpt, LcfStruct};
-//! # let mut bytes = Vec::new();
-//! # file::save_database(&Database::defaults(Engine::R2K), &mut bytes,
-//! #                     Engine::R2K, SaveOpt::default(), b"").unwrap();
-//! fn load_it(bytes: Vec<u8>) -> Database<'static> {
-//!     let db = file::load_database(&bytes).unwrap();
-//!     db.value.into_owned()
+//! use rm2k::{ReadError, file, owned::IntoOwned, rpg::Database};
+//!
+//! fn parse(bytes: Vec<u8>) -> Result<Database<'static>, ReadError> {
+//!     let db = file::load_database(&bytes)?;
+//!     Ok(db.value.into_owned())
 //! }
-//! # let _ = load_it(bytes);
 //! ```
 
 use crate::field::{BitArray, DbStr, List, Packed, PackedPrim, UnindexedList};

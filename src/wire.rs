@@ -1,18 +1,17 @@
-//! The LCF wire codec: compressed integers and file magics.
+//! Read and write individual compressed LCF integers.
 //!
-//! Pure functions over byte slices, no cursor state; [`Cursor`](crate::cursor::Cursor) adds
-//! position tracking and diagnostics. Allocation-free, no `unsafe`.
+//! [`encode_varint`] fills a buffer and returns the number of bytes written.
+//! Pass that portion to [`decode_varint`] to read the value back. If you already
+//! have a [`Sink`], [`write_varint`] writes to it directly.
 //!
-//! # Compressed integers
+//! ```
+//! use rm2k::wire::{MAX_VARINT_LEN, decode_varint, encode_varint};
 //!
-//! LCF varints are **big-endian** base-128 with an MSB continuation bit, unlike protobuf's LEB128;
-//! an off-the-shelf varint crate decodes them wrong.
-//!
-//! A well-formed encoding is at most 5 bytes. Longer ones are malformed, but their bytes must still
-//! be consumed to keep the cursor in sync: [`decode_varint`] reads until a byte with the high bit
-//! clear, decodes to `0`, and sets `overflow` so the caller can record a
-//! [`DiagKind::BadVarint`](crate::diag::DiagKind::BadVarint). Accumulation is in a 32-bit register
-//! (`value = (value << 7) | (byte & 0x7F)`), so a maximal 5-byte encoding wraps.
+//! let mut bytes = [0; MAX_VARINT_LEN];
+//! let len = encode_varint(300, &mut bytes);
+//! let number = decode_varint(&bytes[..len]).unwrap();
+//! assert_eq!(number.value, 300);
+//! ```
 
 use crate::sink::Sink;
 
@@ -37,30 +36,42 @@ pub struct Varint {
     pub overflow: bool,
 }
 
-/// Decode a 32-bit compressed integer from the front of `buf`.
-///
-/// Returns `None` when `buf` ends before a terminating byte (high bit clear) is found. liblcf
-/// treats that as `0` at EOF; callers should do the same after recording a diagnostic.
-#[must_use]
-pub fn decode_varint(buf: &[u8]) -> Option<Varint> {
-    let mut value: u32 = 0;
-    let mut consumed = 0usize;
+/// Generates a decoder. `$guard` is the bit count a value may hold before one more 7-bit group no longer fits.
+macro_rules! decoder {
+    ($(#[$meta:meta])* $name:ident, $out:ident, $int:ty, $max:expr, $guard:literal) => {
+        $(#[$meta])*
+        #[must_use]
+        pub fn $name(buf: &[u8]) -> Option<$out> {
+            let mut value: $int = 0;
+            let mut consumed = 0usize;
+            let mut overflow = false;
 
-    loop {
-        let byte = *buf.get(consumed)?;
-        consumed += 1;
-        value = (value << 7) | u32::from(byte & 0x7F);
-        if byte & 0x80 == 0 {
-            break;
+            loop {
+                let byte = *buf.get(consumed)?;
+                consumed += 1;
+                overflow |= (value >> $guard) != 0;
+                value = (value << 7) | <$int>::from(byte & 0x7F);
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+
+            overflow |= consumed > $max;
+            Some($out {
+                value: if overflow { 0 } else { value },
+                consumed,
+                overflow,
+            })
         }
-    }
+    };
+}
 
-    let overflow = consumed > MAX_VARINT_LEN;
-    Some(Varint {
-        value: if overflow { 0 } else { value },
-        consumed,
-        overflow,
-    })
+decoder! {
+    /// Decode a 32-bit compressed integer from the front of `buf`.
+    ///
+    /// Returns `None` when `buf` ends before a terminating byte (high bit clear) is found. liblcf
+    /// treats that as `0` at EOF; callers should do the same after recording a diagnostic.
+    decode_varint, Varint, u32, MAX_VARINT_LEN, 25
 }
 
 /// A decoded 64-bit compressed integer.
@@ -74,31 +85,13 @@ pub struct Varint64 {
     pub overflow: bool,
 }
 
-/// Decode a 64-bit compressed integer from the front of `buf`.
-///
-/// Same as [`decode_varint`] with a 10-byte cap (`LcfReader::ReadUInt64`,
-/// `src/reader_lcf.cpp:106`). Used only by the sparse string-vector encoding, where a value above
-/// `u32::MAX` is a run-length gap marker, not a length (`src/dbstring_struct.cpp:93`).
-#[must_use]
-pub fn decode_varint64(buf: &[u8]) -> Option<Varint64> {
-    let mut value: u64 = 0;
-    let mut consumed = 0usize;
-
-    loop {
-        let byte = *buf.get(consumed)?;
-        consumed += 1;
-        value = (value << 7) | u64::from(byte & 0x7F);
-        if byte & 0x80 == 0 {
-            break;
-        }
-    }
-
-    let overflow = consumed > MAX_VARINT64_LEN;
-    Some(Varint64 {
-        value: if overflow { 0 } else { value },
-        consumed,
-        overflow,
-    })
+decoder! {
+    /// Decode a 64-bit compressed integer from the front of `buf`.
+    ///
+    /// Same as [`decode_varint`] with a 10-byte cap (`LcfReader::ReadUInt64`,
+    /// `src/reader_lcf.cpp:106`). Used only by the sparse string-vector encoding, where a value above
+    /// `u32::MAX` is a run-length gap marker, not a length (`src/dbstring_struct.cpp:93`).
+    decode_varint64, Varint64, u64, MAX_VARINT64_LEN, 57
 }
 
 /// Encoded length in bytes of `value` as a compressed integer.
@@ -112,50 +105,41 @@ pub const fn varint_len(value: u32) -> u32 {
 /// Encoded length in bytes of `value` as a 64-bit compressed integer.
 #[must_use]
 pub const fn varint64_len(value: u64) -> u32 {
-    let mut x = value;
-    let mut result = 0u32;
-    loop {
-        x >>= 7;
-        result += 1;
-        if x == 0 {
-            return result;
-        }
-    }
+    (70 - (value | 1).leading_zeros()) / 7
 }
 
-/// Encode `value` into `out`, returning how many bytes were written.
-///
-/// Mirrors `LcfWriter::WriteInt` (`src/writer_lcf.cpp:50`), which emits 7-bit groups from bit 28
-/// downwards - so it never writes more than 5 bytes and silently drops anything above bit 34.
-#[must_use]
-pub const fn encode_varint(value: u32, out: &mut [u8; MAX_VARINT_LEN]) -> usize {
-    let mut len = 0usize;
-    let mut shift: i32 = 28;
-    while shift >= 0 {
-        if value >= (1u32 << shift) || shift == 0 {
-            let group = ((value >> shift) & 0x7F) as u8;
-            out[len] = if shift > 0 { group | 0x80 } else { group };
-            len += 1;
+/// Generates an encoder emitting 7-bit groups from bit `$top` downwards.
+macro_rules! encoder {
+    ($(#[$meta:meta])* $name:ident, $int:ty, $max:expr, $top:literal) => {
+        $(#[$meta])*
+        #[must_use]
+        pub const fn $name(value: $int, out: &mut [u8; $max]) -> usize {
+            let mut len = 0usize;
+            let mut shift: i32 = $top;
+            while shift >= 0 {
+                if value >= (1 << shift) || shift == 0 {
+                    let group = ((value >> shift) & 0x7F) as u8;
+                    out[len] = if shift > 0 { group | 0x80 } else { group };
+                    len += 1;
+                }
+                shift -= 7;
+            }
+            len
         }
-        shift -= 7;
-    }
-    len
+    };
 }
 
-/// Encode `value` as a 64-bit compressed integer into `out`, returning bytes written.
-#[must_use]
-pub const fn encode_varint64(value: u64, out: &mut [u8; MAX_VARINT64_LEN]) -> usize {
-    let mut len = 0usize;
-    let mut shift: i32 = 63;
-    while shift >= 0 {
-        if value >= (1u64 << shift) || shift == 0 {
-            let group = ((value >> shift) & 0x7F) as u8;
-            out[len] = if shift > 0 { group | 0x80 } else { group };
-            len += 1;
-        }
-        shift -= 7;
-    }
-    len
+encoder! {
+    /// Encode `value` into `out`, returning how many bytes were written.
+    ///
+    /// Mirrors `LcfWriter::WriteInt` (`src/writer_lcf.cpp:50`), which emits 7-bit groups from bit 28
+    /// downwards - so it never writes more than 5 bytes and silently drops anything above bit 34.
+    encode_varint, u32, MAX_VARINT_LEN, 28
+}
+
+encoder! {
+    /// Encode `value` as a 64-bit compressed integer into `out`, returning bytes written.
+    encode_varint64, u64, MAX_VARINT64_LEN, 63
 }
 
 /// Write `value` to `sink` as a compressed integer.

@@ -1,10 +1,19 @@
-//! Where serialized bytes go.
+//! Choose where serialized bytes go.
 //!
-//! [`Sink`] abstracts the write destination, so one generated `write` serves a fixed stack buffer
-//! on an MCU, a `Vec<u8>`, or a file. No allocator or `std` unless the destination needs one.
+//! [`SliceSink::new`] wraps a buffer you provide. After a write,
+//! [`SliceSink::as_slice`] returns just the bytes used. Here a compressed
+//! integer takes two bytes of an eight-byte buffer.
 //!
-//! `Vec<u8>` cannot fail, so its `Error` is [`Infallible`](core::convert::Infallible): the `alloc`
-//! write path is statically infallible and callers can discard the result.
+//! ```
+//! use rm2k::{sink::SliceSink, wire};
+//!
+//! let mut buffer = [0; 8];
+//! let mut out = SliceSink::new(&mut buffer);
+//! wire::write_varint(&mut out, 128).unwrap();
+//! assert_eq!(out.as_slice(), &[0x81, 0x00]);
+//! ```
+//!
+//! Other destinations include [`CountSink`] for sizing, `Vec<u8>` and `ChunkedSink` with `alloc`, and `IoSink` with `std`.
 
 use crate::error::WriteError;
 
@@ -123,6 +132,61 @@ impl Sink for alloc::vec::Vec<u8> {
     fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
         self.extend_from_slice(bytes);
         Ok(())
+    }
+}
+
+/// Gathers bytes and hands them to a callback in chunks of about [`CHUNK`] bytes, so a costly callback
+/// (a C function, a JS call) is not made once per tiny write. Call [`finish`](Self::finish) afterwards.
+#[cfg(feature = "alloc")]
+#[derive(Debug)]
+pub struct ChunkedSink<F> {
+    emit: F,
+    buf: alloc::vec::Vec<u8>,
+}
+
+/// Bytes [`ChunkedSink`] gathers before calling its callback.
+#[cfg(feature = "alloc")]
+pub const CHUNK: usize = 0x10000;
+
+#[cfg(feature = "alloc")]
+impl<E, F: FnMut(&[u8]) -> Result<(), E>> ChunkedSink<F> {
+    /// A sink that passes its bytes to `emit`.
+    #[must_use]
+    pub const fn new(emit: F) -> Self {
+        Self {
+            emit,
+            buf: alloc::vec::Vec::new(),
+        }
+    }
+
+    /// Passes on whatever is still gathered.
+    ///
+    /// # Errors
+    ///
+    /// The callback's error.
+    pub fn finish(&mut self) -> Result<(), E> {
+        if !self.buf.is_empty() {
+            (self.emit)(&self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<E, F: FnMut(&[u8]) -> Result<(), E>> Sink for ChunkedSink<F> {
+    type Error = E;
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), E> {
+        if self.buf.len() + bytes.len() >= CHUNK {
+            self.finish()?;
+        }
+        if bytes.len() >= CHUNK {
+            (self.emit)(bytes)
+        } else {
+            self.buf.extend_from_slice(bytes);
+            Ok(())
+        }
     }
 }
 

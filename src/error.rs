@@ -1,8 +1,18 @@
-//! Fatal errors.
+//! Handle errors that stop a read or write.
 //!
-//! A [`ReadError`] means parsing *stopped* (input too short for even a header); a
-//! [`Diagnostic`](crate::diag::Diagnostic) means parsing recovered and went on. Both are `Copy`
-//! and hold only offsets and `&'static str`, so they work in the core tier with no allocator.
+//! Loaders return [`ReadError::UnexpectedEof`] for incomplete headers and
+//! [`ReadError::Strict`] when strict mode rejects a diagnostic.
+//! If [`SliceSink`](crate::sink::SliceSink) returns [`WriteError::BufferFull`],
+//! retry with a larger buffer. [`CountSink`](crate::CountSink) can measure the
+//! required size before you allocate it.
+//!
+//! ```
+//! use rm2k::{Sink, WriteError, sink::SliceSink};
+//!
+//! let mut buffer = [0; 2];
+//! let mut out = SliceSink::new(&mut buffer);
+//! assert_eq!(out.write(b"Hero"), Err(WriteError::BufferFull));
+//! ```
 
 use core::fmt;
 

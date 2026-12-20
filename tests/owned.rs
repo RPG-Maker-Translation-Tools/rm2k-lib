@@ -1,6 +1,3 @@
-//! Tests for `rm2k::owned` - the `IntoOwned` detach point from a borrowed `Database<'a>` to
-//! `Database<'static>`.
-
 use rm2k::{
     DbStr, Engine, LcfStruct,
     field::UnindexedList,

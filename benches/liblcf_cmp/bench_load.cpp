@@ -22,6 +22,10 @@ namespace {
 
 auto read_file(const fs::path& path) -> std::string {
     std::ifstream const f(path, std::ios::binary);
+    if (!f) {
+        std::cerr << "could not open " << path << "\n";
+        std::exit(1);
+    }
     std::ostringstream ss;
     ss << f.rdbuf();
     return ss.str();
@@ -76,13 +80,15 @@ void bench_ldb(const fs::path& path) {
     samples.reserve(ITERS);
     for (int i = 0; i < ITERS; i++) {
         auto const t0 = clock_type::now();
-        std::istringstream iss(bytes);
-        auto const db = lcf::LDB_Reader::Load(iss, "");
-        auto const t1 = clock_type::now();
-        if (!db) {
-            std::cerr << "load failed\n";
-            std::exit(1);
+        {
+            std::istringstream iss(bytes);
+            auto const db = lcf::LDB_Reader::Load(iss, "");
+            if (!db) {
+                std::cerr << "load failed\n";
+                std::exit(1);
+            }
         }
+        auto const t1 = clock_type::now();
         samples.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
     }
 

@@ -1,18 +1,24 @@
-//! Recoverable problems found while parsing.
+//! Choose how to handle recoverable problems while reading a file.
 //!
-//! Real RPG Maker 2000/2003 files are often malformed: a corrupt chunk, a bad compressed integer,
-//! an unknown field id. Parsing recovers and keeps going rather than rejecting the file, and
-//! reports what happened.
+//! Pass a [`DiagSink`] to a `load_*_with` function or [`Ctx::new`](crate::Ctx::new).
+//! Use a `Vec<Diagnostic>` with `alloc` or [`SliceSink::new`] for a fixed buffer.
+//! [`SliceSink::as_slice`] returns the reports that fit and [`SliceSink::dropped`]
+//! counts the rest.
 //!
-//! Every recovery point pushes a [`Diagnostic`] into a caller-supplied [`DiagSink`]. The sink
-//! decides the policy:
+//! This truncated integer produces a report at the start of the input.
 //!
-//! | Sink | Behaviour |
-//! |---|---|
-//! | [`NullSink`] | Ignore everything. |
-//! | [`SliceSink`] | Record into a fixed buffer. The `no_std` option. |
-//! | [`StrictSink`] | Latch the first problem; the loader turns it into `Err`. |
-//! | `Vec<Diagnostic>` | Record everything. Requires `alloc`. |
+//! ```
+//! use rm2k::{Ctx, Cursor, Diagnostic, Engine, diag::SliceSink};
+//!
+//! let mut reports = [Diagnostic::EMPTY; 4];
+//! let mut sink = SliceSink::new(&mut reports);
+//! let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+//! let mut input = Cursor::new(&[0x80]);
+//! input.varint_lenient(&mut ctx, "Map", 2);
+//! assert_eq!(sink.as_slice()[0].offset, 0);
+//! ```
+//!
+//! Use [`StrictSink`] to reject the first problem or [`NullSink`] to ignore reports.
 
 use core::fmt;
 

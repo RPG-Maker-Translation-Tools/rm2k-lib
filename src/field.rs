@@ -1,15 +1,16 @@
-//! Per-field wire codecs.
+//! Read and edit fields on [`crate::rpg`] records.
 //!
-//! Every LCF field kind (compressed integer, raw byte string, packed primitive array, nested
-//! struct, indexed struct list) implements [`LcfField`]. The schema macro needs no type knowledge:
-//! it emits `match chunk.id { 0x01 => obj.name = LcfField::read(...) }`, and the codec is chosen
-//! at compile time with no runtime dispatch table.
+//! [`DbStr::as_bytes`] returns text in the game's encoding. For replacement text,
+//! [`DbStr::from_bytes`] borrows an existing slice and [`DbStr::from_vec`] takes
+//! ownership of a buffer. This example sets the name on a new actor.
 //!
-//! **Reading is infallible**: [`LcfField::read`] returns a value, never a `Result`. A malformed
-//! field keeps its default and pushes a [`Diagnostic`](crate::diag::Diagnostic); it cannot abort
-//! the parse. Generated readers stay free of error propagation, and real files depend on this
-//! leniency. A caller wanting rejection passes a [`StrictSink`](crate::diag::StrictSink); the
-//! *loader* stops at the next chunk boundary, not the field read.
+//! ```
+//! use rm2k::{DbStr, Engine, LcfStruct, rpg::Actor};
+//!
+//! let mut actor = Actor::defaults(Engine::R2K);
+//! actor.name = DbStr::from_bytes(b"Hero");
+//! assert_eq!(actor.name.as_bytes(), b"Hero");
+//! ```
 
 use crate::{
     cursor::{ChunkIter, Ctx, Cursor},
@@ -330,15 +331,12 @@ impl<'a> LcfField<'a> for u8 {
     #[inline]
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let mut cur = Cursor::with_base(data, ctx.base());
-        match cur.u8() {
-            Some(byte) => {
-                check_consumed(&cur, ctx, owner, id);
-                byte
-            }
-            None => {
-                ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
-                0
-            }
+        if let Some(byte) = cur.u8() {
+            check_consumed(&cur, ctx, owner, id);
+            byte
+        } else {
+            ctx.report(owner, id, cur.offset(), DiagKind::ShortChunk);
+            0
         }
     }
 
@@ -388,13 +386,11 @@ impl<'a> LcfField<'a> for DbStr<'a> {
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn lcf_size(&self, _engine: Engine) -> u32 {
         self.0.len() as u32
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn element_count(&self) -> u32 {
         self.0.len() as u32
     }
@@ -417,13 +413,11 @@ impl<'a> LcfField<'a> for BitArray<'a> {
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn lcf_size(&self, _engine: Engine) -> u32 {
         self.0.len() as u32
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn element_count(&self) -> u32 {
         self.0.len() as u32
     }
@@ -460,44 +454,27 @@ impl PackedPrim for u8 {
     }
 }
 
-impl PackedPrim for i16 {
-    const SIZE: usize = 2;
-    #[inline]
-    fn decode(bytes: &[u8]) -> Self {
-        Self::from_le_bytes([bytes[0], bytes[1]])
-    }
-    #[inline]
-    fn encode(self, out: &mut [u8; 8]) -> usize {
-        out[..2].copy_from_slice(&self.to_le_bytes());
-        2
-    }
+/// Generate a `PackedPrim` for a multi-byte integer, stored little-endian.
+macro_rules! impl_packed_prim {
+    ($($ty:ty),*) => {$(
+        impl PackedPrim for $ty {
+            const SIZE: usize = size_of::<$ty>();
+            #[inline]
+            fn decode(bytes: &[u8]) -> Self {
+                let mut raw = [0; size_of::<$ty>()];
+                raw.copy_from_slice(&bytes[..size_of::<$ty>()]);
+                Self::from_le_bytes(raw)
+            }
+            #[inline]
+            fn encode(self, out: &mut [u8; 8]) -> usize {
+                out[..size_of::<$ty>()].copy_from_slice(&self.to_le_bytes());
+                size_of::<$ty>()
+            }
+        }
+    )*};
 }
 
-impl PackedPrim for i32 {
-    const SIZE: usize = 4;
-    #[inline]
-    fn decode(bytes: &[u8]) -> Self {
-        Self::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-    }
-    #[inline]
-    fn encode(self, out: &mut [u8; 8]) -> usize {
-        out[..4].copy_from_slice(&self.to_le_bytes());
-        4
-    }
-}
-
-impl PackedPrim for u32 {
-    const SIZE: usize = 4;
-    #[inline]
-    fn decode(bytes: &[u8]) -> Self {
-        Self::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-    }
-    #[inline]
-    fn encode(self, out: &mut [u8; 8]) -> usize {
-        out[..4].copy_from_slice(&self.to_le_bytes());
-        4
-    }
-}
+impl_packed_prim!(i16, i32, u32);
 
 /// A raw packed array of a fixed-width primitive.
 ///
@@ -522,25 +499,18 @@ impl<'a, T: PackedPrim> LcfField<'a> for Packed<T> {
     }
 
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
-        let count = data.len() / T::SIZE;
         if data.len() % T::SIZE != 0 {
             ctx.report(owner, id, ctx.base(), DiagKind::RaggedArray);
         }
-        let mut out = Vec::with_capacity(count);
-        for i in 0..count {
-            out.push(T::decode(&data[i * T::SIZE..]));
-        }
-        Self(out)
+        Self(data.chunks_exact(T::SIZE).map(T::decode).collect())
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn lcf_size(&self, _engine: Engine) -> u32 {
         (self.0.len() * T::SIZE) as u32
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn element_count(&self) -> u32 {
         self.0.len() as u32
     }
@@ -551,12 +521,82 @@ impl<'a, T: PackedPrim> LcfField<'a> for Packed<T> {
     }
 
     fn write<S: Sink>(&self, sink: &mut S, _engine: Engine) -> Result<(), S::Error> {
-        let mut buf = [0u8; 8];
+        // Batched so the sink sees one call per 512 bytes, not one per element.
+        let mut buf = [0u8; 520];
+        let mut len = 0;
         for &value in &self.0 {
-            let n = value.encode(&mut buf);
-            sink.write(&buf[..n])?;
+            let mut one = [0u8; 8];
+            let n = value.encode(&mut one);
+            buf[len..len + n].copy_from_slice(&one[..n]);
+            len += n;
+            if len >= 512 {
+                sink.write(&buf[..len])?;
+                len = 0;
+            }
+        }
+        if len > 0 {
+            sink.write(&buf[..len])?;
         }
         Ok(())
+    }
+}
+
+/// Default value for a schema field, allowing borrowed static slices to stand in for `Packed<T>`
+/// without allocating during `body_size`, `write_body`, or `default_heap_bytes`.
+#[doc(hidden)]
+pub trait FieldDefault<'a, T: LcfField<'a>> {
+    fn into_field(self) -> T;
+    fn differs_from(&self, value: &T) -> bool
+    where
+        T: PartialEq;
+    fn count_differs(&self, value: &T) -> bool;
+    fn heap_bytes(&self) -> usize;
+}
+
+impl<'a, T: LcfField<'a>> FieldDefault<'a, T> for T {
+    #[inline]
+    fn into_field(self) -> T {
+        self
+    }
+
+    #[inline]
+    fn differs_from(&self, value: &T) -> bool
+    where
+        T: PartialEq,
+    {
+        value.lcf_differs(self)
+    }
+
+    #[inline]
+    fn count_differs(&self, value: &T) -> bool {
+        value.element_count() != self.element_count()
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        LcfField::heap_bytes(self)
+    }
+}
+
+impl<T: PackedPrim + PartialEq> FieldDefault<'_, Packed<T>> for &'static [T] {
+    #[inline]
+    fn into_field(self) -> Packed<T> {
+        Packed(self.to_vec())
+    }
+
+    #[inline]
+    fn differs_from(&self, value: &Packed<T>) -> bool {
+        value.0.as_slice() != *self
+    }
+
+    #[inline]
+    fn count_differs(&self, value: &Packed<T>) -> bool {
+        value.element_count() != self.len() as u32
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        size_of_val(*self)
     }
 }
 
@@ -595,7 +635,8 @@ pub trait LcfStruct<'a>: Sized {
 
     /// Encoded length of the struct's body, excluding any terminating zero.
     ///
-    /// Derived from [`write_body`](LcfStruct::write_body) rather than generated separately.
+    /// This default counts what [`write_body`](LcfStruct::write_body) emits. The schema macro overrides it with
+    /// its own sizing, which avoids re-walking nested structs, so the two must change together.
     fn body_size(&self, engine: Engine) -> u32 {
         let mut counter = crate::sink::CountSink::new();
         // `CountSink::Error` is `Infallible`, so this cannot fail.
@@ -619,8 +660,11 @@ pub trait LcfStruct<'a>: Sized {
         // See `UnknownChunk::anchor`: 0 terminates a chunk stream, so it is free to mean "no
         // recognised chunk has been seen yet".
         let mut anchor = 0u32;
-        // Which field chunks have been read. Every schema id is below 256.
+        // Which field chunks have been read. Built-in schema ids are below 256 (stack bitset);
+        // custom `lcf_struct!` definitions can use larger ids and fall back to `seen_high`.
+        let prev_base = ctx.base();
         let mut seen = [0u64; 4];
+        let mut seen_high: Option<Vec<u32>> = None;
         let mut dropped_unknown = false;
         while let Some(chunk) = chunks.next(ctx, Self::NAME) {
             ctx.set_base(chunk.offset);
@@ -633,6 +677,13 @@ pub trait LcfStruct<'a>: Sized {
                             ctx.report(Self::NAME, chunk.id, chunk.offset, DiagKind::DuplicateChunk);
                         }
                         *word |= bit;
+                    } else {
+                        let high = seen_high.get_or_insert_with(Vec::new);
+                        if high.contains(&chunk.id) {
+                            ctx.report(Self::NAME, chunk.id, chunk.offset, DiagKind::DuplicateChunk);
+                        } else {
+                            high.push(chunk.id);
+                        }
                     }
                 }
                 None if ctx.take_struct_bytes(size_of::<UnknownChunk>() as u64) => {
@@ -656,6 +707,7 @@ pub trait LcfStruct<'a>: Sized {
                 break;
             }
         }
+        ctx.set_base(prev_base);
         obj
     }
 }
@@ -686,6 +738,11 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for T {
     fn write<S: Sink>(&self, sink: &mut S, engine: Engine) -> Result<(), S::Error> {
         self.write_body(sink, engine)?;
         sink.write(&[0])
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        T::default_heap_bytes(Engine::R2K3)
     }
 }
 
@@ -793,20 +850,18 @@ impl<'a, T: LcfIndexed<'a>> LcfField<'a> for List<T> {
         let mut cur = Cursor::with_base(data, ctx.base());
         let declared = cur.clone().varint().map_or(0, |v| v.value as i32);
         let out = Self::read_inline(&mut cur, ctx, owner, id);
-        // A list cut short has already reported why.
-        if out.len() as i64 >= i64::from(declared) {
+        // A list cut short, or a negative count, has already reported why.
+        if declared >= 0 && out.len() as i64 >= i64::from(declared) {
             check_consumed(&cur, ctx, owner, id);
         }
         out
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn element_count(&self) -> u32 {
         self.0.len() as u32
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn lcf_size(&self, engine: Engine) -> u32 {
         let mut total = wire::varint_len(self.0.len() as u32);
         for elem in &self.0 {
@@ -816,7 +871,6 @@ impl<'a, T: LcfIndexed<'a>> LcfField<'a> for List<T> {
         total
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn write<S: Sink>(&self, sink: &mut S, engine: Engine) -> Result<(), S::Error> {
         wire::write_varint(sink, self.0.len() as u32)?;
         for elem in &self.0 {
@@ -860,6 +914,7 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for UnindexedList<T> {
 
     fn read(data: &'a [u8], ctx: &mut Ctx<'_>, owner: &'static str, id: u32) -> Self {
         let mut cur = Cursor::with_base(data, ctx.base());
+        let negative = cur.clone().varint().is_some_and(|v| (v.value as i32) < 0);
         let count = cur.count(ctx, owner, id);
         let cost = element_cost::<T>(ctx.engine);
 
@@ -887,8 +942,8 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for UnindexedList<T> {
             }
         }
 
-        // A list cut short has already reported why.
-        if out.len() >= count {
+        // A list cut short, or a negative count, has already reported why.
+        if !negative && out.len() >= count {
             check_consumed(&cur, ctx, owner, id);
         }
         out.shrink_to_fit();
@@ -896,7 +951,6 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for UnindexedList<T> {
         Self(out)
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn lcf_size(&self, engine: Engine) -> u32 {
         let mut total = wire::varint_len(self.0.len() as u32);
         for elem in &self.0 {
@@ -905,7 +959,6 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for UnindexedList<T> {
         total
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn write<S: Sink>(&self, sink: &mut S, engine: Engine) -> Result<(), S::Error> {
         wire::write_varint(sink, self.0.len() as u32)?;
         for elem in &self.0 {
@@ -916,7 +969,6 @@ impl<'a, T: LcfStruct<'a>> LcfField<'a> for UnindexedList<T> {
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn element_count(&self) -> u32 {
         self.0.len() as u32
     }
@@ -989,10 +1041,10 @@ impl UnknownChunks {
 
     /// Encoded byte length of every unknown chunk, header and payload.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn total_size(&self) -> u32 {
         self.0
             .iter()
+            .filter(|chunk| chunk.id != 0)
             .map(|chunk| {
                 let len = chunk.data.len() as u32;
                 wire::varint_len(chunk.id) + wire::varint_len(len) + len
@@ -1003,7 +1055,6 @@ impl UnknownChunks {
     /// Groups chunks by field slot for `O(N)` emission when there are many unknown chunks.
     #[doc(hidden)]
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn plan_write(&self, fields: &[u32]) -> Option<UnknownWritePlan> {
         if self.0.len() <= 64 {
             return None;
@@ -1059,12 +1110,11 @@ impl UnknownChunks {
         self.write_where(sink, |at| at != 0 && !fields.contains(&at))
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn write_where<S: Sink>(&self, sink: &mut S, keep: impl Fn(u32) -> bool) -> Result<(), S::Error> {
         if self.0.is_empty() {
             return Ok(());
         }
-        for chunk in self.0.iter().filter(|chunk| keep(chunk.anchor)) {
+        for chunk in self.0.iter().filter(|chunk| chunk.id != 0 && keep(chunk.anchor)) {
             wire::write_varint(sink, chunk.id)?;
             wire::write_varint(sink, chunk.data.len() as u32)?;
             sink.write(&chunk.data)?;
@@ -1101,12 +1151,14 @@ impl UnknownWritePlan {
     /// # Errors
     ///
     /// Propagates the sink's error.
-    #[allow(clippy::cast_possible_truncation)]
     pub fn write_slot<S: Sink>(&self, sink: &mut S, chunks: &UnknownChunks, slot: usize) -> Result<(), S::Error> {
         let start = self.offsets[slot];
         let end = self.offsets[slot + 1];
         for &idx in &self.order[start..end] {
             let chunk = &chunks.0[idx as usize];
+            if chunk.id == 0 {
+                continue;
+            }
             wire::write_varint(sink, chunk.id)?;
             wire::write_varint(sink, chunk.data.len() as u32)?;
             sink.write(&chunk.data)?;

@@ -1,15 +1,3 @@
-//! Tests for the `lcf_struct!`, `lcf_flags!` and `lcf_enum!` macros (`rm2k::schema`).
-//!
-//! These build small synthetic types with the macros themselves, the same way `src/rpg/*.rs`
-//! does for the real schema, so the tests exercise the macros' generated behaviour (companion
-//! chunks, `persist`, `is2k3`, indexed lists, flag packing, unknown enum values, ...) rather than
-//! any one real struct. The macros are `#[macro_export]`, so they - like everything else they
-//! generate - are `pub`, and this lives as an ordinary integration test rather than inline.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
 use rm2k::{
     diag::{DiagKind, Diagnostic},
     field::Strings,
@@ -317,8 +305,6 @@ fn nested_struct_field_round_trips() {
     assert_eq!(Holder::read_stream(&mut chunks, &mut ctx), holder);
 }
 
-// ---- flags -------------------------------------------------------------------------------
-
 fn read_flags(data: &[u8]) -> CondFlags {
     let mut sink = NullSink;
     let mut ctx = Ctx::new(Engine::R2K, &mut sink);
@@ -380,8 +366,6 @@ fn r2k_output_drops_the_2k3_flags_and_shrinks_to_one_byte() {
     assert_eq!(out, vec![0b0000_0001]);
 }
 
-// ---- enums -------------------------------------------------------------------------------
-
 #[test]
 fn unknown_enum_values_survive_a_round_trip() {
     // A real Rust `enum` would have to reject or lose this; the newtype keeps it exactly.
@@ -392,8 +376,6 @@ fn unknown_enum_values_survive_a_round_trip() {
     let mut ctx = Ctx::new(Engine::R2K, &mut sink);
     assert_eq!(<ActorCondition as LcfField>::read(&out, &mut ctx, "T", 1), value);
 }
-
-// ---- unrecognised chunks -----------------------------------------------------------------
 
 /// `id`, `len`, payload - one chunk, hand-built.
 fn chunk(id: u8, payload: &[u8]) -> Vec<u8> {
@@ -600,4 +582,58 @@ fn a_bundle_of_exactly_eight_flags_writes_one_byte_and_no_empty_tail() {
     flags.write(&mut out, Engine::R2K).unwrap();
     assert_eq!(out, [0x81], "the full byte is flushed once, with nothing after it");
     assert_eq!(flags.lcf_size(Engine::R2K), 1);
+}
+
+#[test]
+fn high_chunk_ids_detect_duplicates_and_restore_ctx_base() {
+    lcf_struct! {
+        #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+        pub struct HighId {
+            0x100 value: i32 = 0,
+        }
+    }
+
+    let mut buf = Vec::new();
+    for v in [1u32, 2] {
+        rm2k::wire::write_varint(&mut buf, 0x100).unwrap();
+        buf.extend_from_slice(&[1, v as u8]);
+    }
+    buf.push(0);
+
+    let mut diag: Vec<Diagnostic> = Vec::new();
+    let mut ctx = Ctx::new(Engine::R2K, &mut diag);
+    let mut chunks = ChunkIter::new(&buf, 100);
+    let parsed = HighId::read_stream(&mut chunks, &mut ctx);
+    assert_eq!(parsed.value, 2);
+    assert_eq!(ctx.base(), 0, "read_stream must restore ctx.base()");
+    assert_eq!(diag.len(), 1);
+    assert_eq!(diag[0].kind, DiagKind::DuplicateChunk);
+    assert_eq!(diag[0].chunk_id, 0x100);
+}
+
+lcf_flags! {
+    struct Middle {
+        first,
+        only_2003 is2k3,
+        last,
+    }
+}
+
+#[test]
+fn a_skipped_flag_keeps_its_bit_position() {
+    let all = Middle {
+        first: true,
+        only_2003: true,
+        last: true,
+    };
+    for (engine, expected) in [(Engine::R2K, 0b101u8), (Engine::R2K3, 0b111)] {
+        let mut out = Vec::new();
+        all.write(&mut out, engine).unwrap();
+        assert_eq!(out, [expected]);
+        assert_eq!(all.lcf_size(engine), 1);
+    }
+    let mut sink = NullSink;
+    let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+    let read = Middle::read(&[0b101], &mut ctx, "Middle", 1);
+    assert_eq!((read.first, read.only_2003, read.last), (true, false, true));
 }

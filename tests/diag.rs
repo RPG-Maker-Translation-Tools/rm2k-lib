@@ -1,5 +1,3 @@
-//! Tests for `rm2k::diag` - the diagnostic kinds, their text, and the sinks that collect them.
-
 use rm2k::diag::{DiagKind, DiagSink, Diagnostic, NullSink, SliceSink, StrictSink};
 
 fn diag(offset: u32, kind: DiagKind) -> Diagnostic {
@@ -12,10 +10,6 @@ fn diag(offset: u32, kind: DiagKind) -> Diagnostic {
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
 fn every_kind_has_distinct_text() {
     let texts: Vec<&str> = DiagKind::ALL.iter().map(|kind| kind.as_str()).collect();
     for (i, text) in texts.iter().enumerate() {

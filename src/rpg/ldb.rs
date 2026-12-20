@@ -1,8 +1,28 @@
-//! `LDB` structures.
+//! Game database records in `RPG_RT.ldb`.
+//!
+//! [`load_database`](crate::file::load_database) reads the game's [`Database`].
+//! Its `actors` list contains [`Actor`] records, `terms` holds interface text
+//! and `commonevents` contains shared events. Write edits with
+//! [`save_database`](crate::file::save_database).
+//!
+//! When listing actors, read each record's `id` directly. Its position in the
+//! list can differ from the ID used by the game.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let bytes = std::fs::read("RPG_RT.ldb")?;
+//! let db = rm2k::file::load_database(&bytes)?.value;
+//! for actor in db.actors.iter() {
+//!     println!("{} {:?}", actor.id, actor.name.as_bytes());
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
-#![allow(clippy::struct_excessive_bools)]
-
-use super::{enums::*, *};
+use super::{
+    enums::{BattlerAnimationPose as BattlerAnimationPoseEnum, *},
+    *,
+};
 use crate::{
     field::{BitArray, DbStr, List, Packed},
     lcf_strings, lcf_struct,
@@ -216,7 +236,7 @@ lcf_struct! {
         0x09 ranged_animation_id: i32 = 0, is2k3,
         0x0C ranged_speed: BattlerAnimationItemSkillSpeed = BattlerAnimationItemSkillSpeed(0), is2k3,
         0x0D battle_animation_id: i32 = 1, is2k3,
-        0x0E pose: i32 = 3, is2k3,
+        0x0E pose: BattlerAnimationPoseEnum = BattlerAnimationPoseEnum(3), is2k3,
     }
 }
 
@@ -246,15 +266,23 @@ lcf_struct! {
 
 lcf_strings!(BattlerAnimationWeapon<'a> { name, weapon_name });
 
+const CHIPSET_TERRAIN_DEFAULT: [i16; 162] = [1; 162];
+const CHIPSET_PASSABLE_LOWER_DEFAULT: [u8; 162] = [15; 162];
+const CHIPSET_PASSABLE_UPPER_DEFAULT: [u8; 144] = {
+    let mut bytes = [15; 144];
+    bytes[0] = 31;
+    bytes
+};
+
 lcf_struct! {
     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     #[cfg_attr(feature = "serde", serde(bound(deserialize = "")))]
     pub struct Chipset<'a> indexed {
         0x01 name: DbStr<'a>,
         0x02 chipset_name: DbStr<'a>,
-        0x03 terrain_data: Packed<i16> = Packed(alloc::vec![1i16; 162]),
-        0x04 passable_data_lower: Packed<u8> = Packed(alloc::vec![15u8; 162]),
-        0x05 passable_data_upper: Packed<u8> = Packed(alloc::vec![31, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]),
+        0x03 terrain_data: Packed<i16> = &CHIPSET_TERRAIN_DEFAULT[..],
+        0x04 passable_data_lower: Packed<u8> = &CHIPSET_PASSABLE_LOWER_DEFAULT[..],
+        0x05 passable_data_upper: Packed<u8> = &CHIPSET_PASSABLE_UPPER_DEFAULT[..],
         0x0B animation_type: ChipsetAnimType = ChipsetAnimType(0),
         0x0C animation_speed: i32 = 0,
     }
@@ -347,7 +375,7 @@ lcf_struct! {
         0xD0 easyrpg_affected_by_evade_all_physical_attacks: bool = false, is2k3,
         0xD1 easyrpg_critical_hit_chance: i32 = 0,
         0xD2 easyrpg_affected_by_row_modifiers: bool = false, is2k3,
-        0xD3 easyrpg_hp_type: SkillSpType = SkillSpType(0), is2k3,
+        0xD3 easyrpg_hp_type: SkillHpType = SkillHpType(0), is2k3,
         0xD4 easyrpg_hp_percent: i32 = 0, is2k3,
         0xD5 easyrpg_hp_cost: i32 = 0,
     }
@@ -826,6 +854,10 @@ lcf_struct! {
     }
 }
 
+const SYSTEM_PARTY_DEFAULT: [i16; 1] = [1];
+const SYSTEM_MENU_COMMANDS_DEFAULT: [i16; 1] = [1];
+const EASYRPG_BATTLE_OPTIONS_DEFAULT: [i16; 3] = [0, 1, 2];
+
 lcf_struct! {
     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     #[cfg_attr(feature = "serde", serde(bound(deserialize = "")))]
@@ -841,8 +873,8 @@ lcf_struct! {
         0x12 gameover_name: DbStr<'a>,
         0x13 system_name: DbStr<'a>,
         0x14 system2_name: DbStr<'a>, is2k3,
-        0x16 party: Packed<i16> = Packed(alloc::vec![1]), count = 0x15, persist,
-        0x1B menu_commands: Packed<i16> = Packed(alloc::vec![1]), count = 0x1A, persist, is2k3,
+        0x16 party: Packed<i16> = &SYSTEM_PARTY_DEFAULT[..], count = 0x15, persist,
+        0x1B menu_commands: Packed<i16> = &SYSTEM_MENU_COMMANDS_DEFAULT[..], count = 0x1A, persist, is2k3,
         0x1F title_music: Music<'a>, persist,
         0x20 battle_music: Music<'a>, persist,
         0x21 battle_end_music: Music<'a>, persist,
@@ -886,7 +918,7 @@ lcf_struct! {
         0x65 invert_animations: bool = false, is2k3,
         0x6F show_title: bool = true, is2k3,
         0xC8 easyrpg_alternative_exp: i32 = 0,
-        0xC9 easyrpg_battle_options: Packed<i16> = Packed(alloc::vec![0, 1, 2]),
+        0xC9 easyrpg_battle_options: Packed<i16> = &EASYRPG_BATTLE_OPTIONS_DEFAULT[..],
         0xCA easyrpg_max_actor_hp: i32 = -1,
         0xCB easyrpg_max_enemy_hp: i32 = -1,
         0xCC easyrpg_max_damage: i32 = -1,

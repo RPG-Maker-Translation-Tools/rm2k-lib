@@ -1,44 +1,46 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<title>Rename the first RPG Maker actor</title>
-<label>Database <input type="file" accept=".ldb" disabled></label>
-<label>New ASCII name <input type="text" value="Hero" pattern="[A-Za-z0-9 ]+" required></label>
-<button disabled>Save edited database</button>
-<output>Loading…</output>
-<script type="module">
-import init, { engineFromLdbId, loadDatabase, saveDatabase } from "../pkg/rm2k_wasm.js";
+    <meta charset="utf-8" />
+    <title>Rename the first RPG Maker actor</title>
+    <label>Database <input type="file" accept=".ldb" disabled /></label>
+    <label>New ASCII name <input type="text" value="Hero" pattern="[A-Za-z0-9 ]+" required /></label>
+    <button disabled>Save edited database</button>
+    <output>Loading…</output>
+    <script type="module">
+        import init, { engineFromLdbId, loadDatabase, saveDatabase } from "../pkg/rm2k_wasm.js";
 
-const [source, name] = document.querySelectorAll("input");
-const button = document.querySelector("button");
-const status = document.querySelector("output");
-await init();
-status.value = "Ready";
-source.disabled = false;
-source.onchange = () => { button.disabled = !source.files.length; };
-button.onclick = async () => {
-    if (!name.reportValidity()) return;
-    let db, copy;
-    try {
-        db = loadDatabase(new Uint8Array(await source.files[0].arrayBuffer()));
-        const value = db.value;
-        if (!value.actors.length) throw new Error("No actors in database");
-        const before = value.actors[0].name;
-        value.actors[0].name = name.value;
-        const bytes = saveDatabase(value, engineFromLdbId(value.system.ldb_id), true, db.header);
-        copy = loadDatabase(bytes);
-        status.value = before + " → " + copy.value.actors[0].name;
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(new Blob([bytes]));
-        link.download = "edited.ldb";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    } catch (error) {
-        status.value = String(error);
-    } finally {
-        db?.free();
-        copy?.free();
-    }
-};
-</script>
+        const [source, name] = document.querySelectorAll("input");
+        const button = document.querySelector("button");
+        const status = document.querySelector("output");
+        await init();
+        status.value = "Ready";
+        source.disabled = false;
+        source.onchange = () => {
+            button.disabled = !source.files.length;
+        };
+        button.onclick = async () => {
+            if (!name.reportValidity()) return;
+            let db, copy;
+            try {
+                db = loadDatabase(new Uint8Array(await source.files[0].arrayBuffer()));
+                const value = db.value;
+                if (!value.actors.length) throw new Error("No actors in database");
+                const before = value.actors[0].name;
+                value.actors[0].name = name.value;
+                const bytes = saveDatabase(value, engineFromLdbId(value.system.ldb_id), true, db.header);
+                copy = loadDatabase(bytes);
+                status.value = before + " → " + copy.value.actors[0].name;
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(new Blob([bytes]));
+                link.download = "edited.ldb";
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+            } catch (error) {
+                status.value = String(error);
+            } finally {
+                db?.free();
+                copy?.free();
+            }
+        };
+    </script>
 </html>

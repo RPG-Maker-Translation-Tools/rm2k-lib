@@ -1,7 +1,21 @@
 //! The `LMT` root, the only root that is not a chunk stream.
+//!
+//! [`TreeMap`] holds the map list, the editor's tree order and the start positions.
+//!
+//! ```
+//! use rm2k::{Engine, SaveOpt, file, rpg::TreeMap};
+//!
+//! let mut tree = TreeMap::defaults(Engine::R2K);
+//! tree.start.party_map_id = 1;
+//!
+//! let options = SaveOpt { preserve_header: false };
+//! let bytes = file::to_vec(|out| file::save_tree_map(&tree, out, Engine::R2K, options, &[]));
+//! assert_eq!(file::load_tree_map(&bytes).unwrap().value.start.party_map_id, 1);
+//! ```
 
 use crate::{
     cursor::{ChunkIter, Ctx, Cursor},
+    diag::DiagKind,
     engine::Engine,
     field::{LcfStruct, List},
     rpg::{MapInfo, Start},
@@ -42,15 +56,27 @@ impl<'a> TreeMap<'a> {
             };
         }
 
-        // Each entry is at least one byte, which bounds a hostile count.
-        let count = cur.count(ctx, NAME, 0).min(cur.remaining_len());
-        let mut tree_order = Vec::with_capacity(count);
-        for _ in 0..count {
-            if ctx.should_abort() {
-                break;
+        let declared = cur.count(ctx, NAME, 0);
+        let tree_order = if ctx.should_abort() {
+            Vec::new()
+        } else {
+            let mut order = Vec::with_capacity(declared.min(cur.remaining_len()).min(1024));
+            for _ in 0..declared {
+                if ctx.should_abort() {
+                    break;
+                }
+                if cur.is_empty() {
+                    ctx.report(NAME, 0, cur.offset(), DiagKind::ShortChunk);
+                    break;
+                }
+                if !ctx.take_struct_bytes(size_of::<i32>() as u64) {
+                    ctx.report(NAME, 0, cur.offset(), DiagKind::EntryBudgetExhausted);
+                    break;
+                }
+                order.push(cur.varint_lenient(ctx, NAME, 0));
             }
-            tree_order.push(cur.varint_lenient(ctx, NAME, 0));
-        }
+            order
+        };
 
         let active_node = if ctx.should_abort() {
             0

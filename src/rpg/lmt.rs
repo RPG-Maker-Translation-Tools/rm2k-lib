@@ -1,6 +1,21 @@
-//! `LMT` structures.
-
-#![allow(clippy::struct_excessive_bools)]
+//! Map names, hierarchy and starting positions in `RPG_RT.lmt`.
+//!
+//! [`load_tree_map`](crate::file::load_tree_map) reads the map tree. Its [`Start`]
+//! record identifies the starting map by ID. Find the matching [`MapInfo`] in
+//! `maps` to read its name or parent ID. Use [`save_tree_map`](crate::file::save_tree_map)
+//! to write changes.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let bytes = std::fs::read("RPG_RT.lmt")?;
+//! let tree = rm2k::file::load_tree_map(&bytes)?.value;
+//! let start = tree.start.party_map_id;
+//! if let Some(map) = tree.maps.iter().find(|map| map.id == start) {
+//!     println!("Starting map {:?}", map.name.as_bytes());
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 use super::{enums::*, *};
 use crate::{

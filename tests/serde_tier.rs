@@ -1,10 +1,3 @@
-//! The `serde` tier, checked against the property that matters: LCF -> JSON -> LCF must not
-//! change a byte.
-//!
-//! Serialising is easy to get subtly wrong for this format because text is not text - it is bytes
-//! in an unknown encoding. A representation that looks fine on ASCII and quietly mangles
-//! Shift-JIS would pass any casual inspection, so every test here runs non-UTF-8 data through.
-
 #![cfg(feature = "serde")]
 
 use rm2k::{
@@ -316,4 +309,23 @@ fn unknown_chunk_and_dbstr_survive_readable_and_binary_formats() {
     ciborium::ser::into_writer(&map, &mut cbor_bytes).unwrap();
     let cbor_back: Map<'static> = ciborium::de::from_reader(cbor_bytes.as_slice()).unwrap();
     assert_eq!(cbor_back, map);
+}
+
+#[test]
+fn a_save_survives_json_and_postcard() {
+    let mut save = rm2k::rpg::Save::defaults(Engine::R2K3);
+    save.title.hero_name = DbStr::from_bytes(SHIFT_JIS);
+    save.inventory.gold = 999;
+    let mut pic = rm2k::rpg::SavePicture::defaults(Engine::R2K3);
+    pic.id = 1;
+    pic.current_x = 12.5;
+    pic.flags.affected_by_tint = true;
+    save.pictures.push(pic);
+
+    assert_json_round_trip(&save);
+    let postcard_bytes = postcard::to_allocvec(&save).unwrap();
+    assert_eq!(
+        postcard::from_bytes::<rm2k::rpg::Save<'static>>(&postcard_bytes).unwrap(),
+        save
+    );
 }

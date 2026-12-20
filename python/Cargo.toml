@@ -1,0 +1,29 @@
+[package]
+name = "rm2k-python"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description.workspace = true
+readme = "README.md"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[dependencies]
+pyo3 = { version = "0.30.1", features = ["abi3-py310"] }
+rm2k = { package = "rm2k-lib", path = ".." }
+
+[build-dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "3.0.10", features = ["full"] }
+
+[lints]
+workspace = true

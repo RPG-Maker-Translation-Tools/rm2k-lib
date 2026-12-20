@@ -1,13 +1,3 @@
-//! Tests for `rm2k::event` - zero-copy event and move-command iteration.
-
-#![allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
 use rm2k::{
     Ctx, Engine, EventCommandIter, MoveCommandIter, NullSink,
     diag::{DiagKind, Diagnostic, SliceSink},
@@ -277,4 +267,16 @@ fn next_after_termination_stays_none_without_diagnostics() {
         assert!(it.next(&mut c).is_none());
     }
     assert!(sink.as_slice().is_empty());
+}
+
+#[test]
+#[cfg(feature = "alloc")]
+fn a_broken_element_is_reported_once() {
+    // One common event whose name declares five bytes and has one.
+    let body = [0x19, 5, 1, 1, 0x01, 5, b'x'];
+    let mut reports = Vec::<Diagnostic>::new();
+    let mut ctx = Ctx::new(Engine::R2K, &mut reports);
+    let mut lists = rm2k::event::CommandLists::in_common_events(&body, 0, &mut ctx);
+    while lists.next(&mut ctx).is_some() {}
+    assert_eq!(reports.iter().filter(|d| d.kind == DiagKind::ChunkOverrun).count(), 1);
 }

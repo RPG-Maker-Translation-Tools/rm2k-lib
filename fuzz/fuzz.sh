@@ -5,8 +5,7 @@
 #   bash fuzz/fuzz.sh <target> [seconds]   without seconds, runs until Ctrl-C
 #
 # Targets are the bins in fuzz/Cargo.toml. Any file is a valid seed: to keep a crash as a regression
-# test, copy it into fuzz/seeds/. The corpus maintains itself (fuzz/corpus.tar.gz, if there is one,
-# is a head start for an empty corpus). Everything generated goes to $FUZZ_WORK (default ~/.cache/fuzz/<repo>).
+# test, copy it into fuzz/seeds/. The corpus maintains itself (CI carries it between runs). Everything generated goes to $FUZZ_WORK (default ~/.cache/fuzz/<repo>).
 #
 # Reported: crashes, hangs (over 5 s), memory errors, leaks, and runaway allocations (MEMORY_MB, default 2048).
 #
@@ -51,9 +50,10 @@ fi
 
 target=${1:?usage: fuzz.sh setup | fuzz.sh <target> [seconds]}
 seconds=${2:-}
+[[ $seconds != 0 ]] || seconds=
 smoke=$((${seconds:-0} > 0 && seconds < 600))
 jobs=${JOBS:-$(nproc)}
-triple=x86_64-unknown-linux-gnu
+triple=$(rustc -vV | awk '/^host:/ {print $2}')
 corpus=$work/corpus/$target
 out=$work/out/$target
 findings=$work/findings/$target
@@ -75,7 +75,7 @@ fast=$work/fast/$triple/release/$target
 if ((smoke)); then
     asan=$fast
 else
-    AFL_USE_ASAN=1 RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_leaks=0 build asan
+    AFL_USE_ASAN=1 RUSTFLAGS="${RUSTFLAGS:-} -Zsanitizer=address" ASAN_OPTIONS=detect_leaks=0 build asan
     asan=$work/asan/$triple/release/$target
 fi
 
@@ -109,13 +109,10 @@ check() {
 [[ ! -d $fuzz/seeds ]] || check "$fuzz/seeds" seed
 # A smoke run has no ASan binary, so it can't tell whether an earlier finding is fixed.
 if ((!smoke)); then
-    fixed=$(comm -23 <(find "$known" -type f | sort) <(replay "$known" | sort))
+    fixed=$(comm -23 <(find "$known" -type f ! -name '.*' | sort) <(replay "$known" | sort))
     [[ -z $fixed ]] || xargs -d '\n' rm -f <<< "$fixed"
 fi
 check "$known" "earlier finding"
-if [[ -z $(ls -A "$corpus") && -f $fuzz/corpus.tar.gz ]]; then
-    tar -xzf "$fuzz/corpus.tar.gz" -C "$corpus"
-fi
 find "$fuzz/seeds" -type f ! -name '.*' -exec cp -f -t "$corpus" {} + 2> /dev/null || true
 [[ -n $(ls -A "$corpus") ]] || echo seed > "$corpus/seed"
 
@@ -152,7 +149,7 @@ done
 echo "fuzzing $target with $jobs instances; status: cargo afl whatsup $out"
 
 interrupted=
-trap 'interrupted=1' INT TERM
+trap 'interrupted=1; kill -TERM "${pids[@]}" 2>/dev/null || true' INT TERM
 failed=
 for pid in "${pids[@]}"; do
     wait "$pid" || failed=1
@@ -184,7 +181,7 @@ for queue in "$out"/*/queue; do
     queues+=(-i "$queue")
 done
 rm -rf "$corpus.new"
-if cargo afl cmin "${queues[@]}" -o "$corpus.new" -T all -m "$memory" -- "$fast" > "$work/cmin.log" 2>&1; then
+if cargo afl cmin "${queues[@]}" -o "$corpus.new" -t 5000 -T all -m "$memory" -- "$fast" > "$work/cmin.log" 2>&1; then
     rm -rf "$corpus"
     mv "$corpus.new" "$corpus"
     echo "corpus: $(ls "$corpus" | wc -l) files"

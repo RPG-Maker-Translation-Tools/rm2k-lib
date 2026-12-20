@@ -4,6 +4,14 @@
 //! [`Serialize`] and [`Deserialize`]; hand-written types get their impls here. Any `serde` format
 //! crate converts a loaded file to and from JSON, YAML, TOML, and the like.
 //!
+//! ```
+//! use rm2k::{Engine, LcfStruct, rpg::Database};
+//!
+//! let db = Database::defaults(Engine::R2K);
+//! let json = serde_json::to_string(&db).unwrap();
+//! assert_eq!(serde_json::from_str::<Database>(&json).unwrap(), db);
+//! ```
+//!
 //! [`DbStr`] is a run of bytes in an unknown encoding, not a string, so there is no honest
 //! lossless mapping onto a JSON string. Two representations, chosen by the format:
 //!
@@ -31,8 +39,9 @@ use crate::{
     rpg::TreeMap,
 };
 use alloc::{string::String, vec::Vec};
+use core::fmt;
 use serde::{
-    de::Visitor,
+    de::{SeqAccess, Visitor},
     {Deserialize, Deserializer, Serialize, Serializer},
 };
 
@@ -158,8 +167,25 @@ impl Serialize for BitArray<'_> {
 
 impl<'de> Deserialize<'de> for BitArray<'_> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let flags = Vec::<bool>::deserialize(deserializer)?;
-        Ok(BitArray::from_vec(flags.into_iter().map(u8::from).collect()))
+        struct BitArrayVisitor;
+
+        impl<'de> Visitor<'de> for BitArrayVisitor {
+            type Value = BitArray<'static>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a sequence of booleans")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                while let Some(flag) = seq.next_element::<bool>()? {
+                    out.push(u8::from(flag));
+                }
+                Ok(BitArray::from_vec(out))
+            }
+        }
+
+        deserializer.deserialize_seq(BitArrayVisitor)
     }
 }
 
@@ -346,43 +372,25 @@ via_remote_de! {
     TreeMap<'_> => plain::TreeMapDef::deserialize,
 }
 
-impl<'de> Deserialize<'de> for Parameters {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let out = plain::ParametersDef::deserialize(deserializer)?;
-        let len = out.maxhp.len();
-        // The file stores no curve lengths: a reader splits the payload six ways.
-        if [&out.maxsp, &out.attack, &out.defense, &out.spirit, &out.agility]
-            .iter()
-            .any(|curve| curve.len() != len)
-        {
-            return Err(serde::de::Error::custom("parameter curves must have equal lengths"));
-        }
-        Ok(out)
-    }
+/// Deserialize through the remote definition, then apply the type's `validate`.
+macro_rules! validated {
+    ($($ty:ty => $def:path),* $(,)?) => {
+        $(
+            impl<'de> Deserialize<'de> for $ty {
+                fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                    let out = $def(deserializer)?;
+                    out.validate().map_err(serde::de::Error::custom)?;
+                    Ok(out)
+                }
+            }
+        )*
+    };
 }
 
-impl<'de> Deserialize<'de> for EventCommand<'_> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let out = plain::EventCommandDef::deserialize(deserializer)?;
-        if out.code == 0 {
-            return Err(serde::de::Error::custom("event command code 0 would end the list"));
-        }
-        Ok(out)
-    }
-}
-
-impl<'de> Deserialize<'de> for MoveCommand<'_> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let out = plain::MoveCommandDef::deserialize(deserializer)?;
-        let params = [out.parameter_a, out.parameter_b, out.parameter_c];
-        // Writing drops whatever the code does not carry.
-        if (!out.has_string() && !out.string.is_empty()) || params[out.int_count()..].iter().any(|&p| p != 0) {
-            return Err(serde::de::Error::custom(
-                "move command has an operand its code does not carry",
-            ));
-        }
-        Ok(out)
-    }
+validated! {
+    Parameters => plain::ParametersDef::deserialize,
+    EventCommand<'_> => plain::EventCommandDef::deserialize,
+    MoveCommand<'_> => plain::MoveCommandDef::deserialize,
 }
 
 #[cfg(test)]

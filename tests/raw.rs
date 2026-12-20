@@ -1,16 +1,5 @@
-//! Tests for `rm2k::raw` - the hand-written `LcfField` impls that the schema macros build on
-//! top of (`Rect`, `Equipment`, `Parameters`, the event/move command lists, `StrList`, ...).
-
-#![allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
 use rm2k::{
-    Ctx, DbStr, Engine, LcfField, NullSink, Packed,
+    Ctx, DbStr, DiagSink, Engine, LcfField, NullSink, Packed,
     cursor::ENTRY_BUDGET,
     diag::{DiagKind, Diagnostic, SliceSink},
     event::move_code,
@@ -398,4 +387,46 @@ fn an_overlong_marker_in_a_string_list_reports_bad_varint() {
     assert!(list.is_empty());
     assert_eq!(sink.as_slice().len(), 1);
     assert_eq!(sink.as_slice()[0].kind, DiagKind::BadVarint);
+}
+
+#[test]
+fn parameters_ragged_length_reports_once() {
+    for len in [6usize, 7, 13] {
+        let buf = vec![0u8; len];
+        let mut slots = [Diagnostic::EMPTY; 8];
+        let mut sink = SliceSink::new(&mut slots);
+        let _ = {
+            let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+            <Parameters as LcfField>::read(&buf, &mut ctx, "Actor", 1)
+        };
+        assert_eq!(sink.as_slice().len(), 1, "len={len}");
+        assert_eq!(sink.as_slice()[0].kind, DiagKind::RaggedArray, "len={len}");
+    }
+}
+
+#[test]
+fn equipment_overlong_payload_reports_trailing_bytes() {
+    let mut slots = [Diagnostic::EMPTY; 2];
+    let mut sink = SliceSink::new(&mut slots);
+    let eq = {
+        let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+        <Equipment as LcfField>::read(&[0u8; 12], &mut ctx, "Actor", 1)
+    };
+    assert_eq!(eq, Equipment::default());
+    assert_eq!(sink.as_slice().len(), 1);
+    assert_eq!(sink.as_slice()[0].kind, DiagKind::TrailingBytes);
+}
+
+#[test]
+fn strict_sink_aborts_str_list_before_large_gap_allocation() {
+    let mut buf = vec![0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+    rm2k::wire::write_varint64(&mut buf, GAP_BASE - ENTRY_BUDGET).unwrap();
+    buf.extend_from_slice(&[0x01, b'a']);
+    let mut sink = rm2k::StrictSink::new();
+    let list = {
+        let mut ctx = Ctx::new(Engine::R2K, &mut sink);
+        <StrList as LcfField>::read(&buf, &mut ctx, "T", 1)
+    };
+    assert!(list.is_empty());
+    assert_eq!(sink.latched().unwrap().kind, DiagKind::BadVarint);
 }

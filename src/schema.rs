@@ -1,78 +1,89 @@
-//! The `lcf_struct!`, `lcf_flags!` and `lcf_enum!` schema macros: the declarations that build
-//! every struct, flag bundle and enum in [`crate::rpg`].
+//! Define custom LCF records. The built-in game records live in [`crate::rpg`].
 //!
-//! ```rust
-//! # use rm2k::lcf_struct;
+//! [`lcf_struct!`](crate::lcf_struct) associates each field with a chunk ID and
+//! an optional default. [`LcfStruct::defaults`](crate::LcfStruct::defaults)
+//! creates a record with those values. Here a new position starts at the origin.
+//!
+//! ```
+//! use rm2k::{Engine, LcfStruct, lcf_struct};
+//!
 //! lcf_struct! {
-//!     /// RPG::Learning
 //!     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
-//!     pub struct Learning indexed {
-//!         0x01 level:    i32 = 1,
-//!         0x02 skill_id: i32 = 1,
+//!     pub struct Position {
+//!         0x01 x: i32 = 0,
+//!         0x02 y: i32 = 0,
 //!     }
 //! }
+//!
+//! let start = Position::defaults(Engine::R2K);
+//! assert_eq!(start.x, 0);
 //! ```
 //!
-//! Every generated struct carries a `pub unknown_chunks` field of type
-//! [`UnknownChunks`](crate::field::UnknownChunks). A chunk whose id matches no field is kept verbatim, anchored next to the last field
-//! that *was* recognised, and written back in that position - so a file carrying ids this schema
-//! does not know still round-trips byte-for-byte. It is still reported as a
-//! [`DiagKind::UnknownChunk`](crate::diag::DiagKind::UnknownChunk): preserved is not understood.
-//!
-//! Two consequences for callers of this macro:
-//!
-//! - A struct literal must initialise `unknown_chunks` (`UnknownChunks::new()` for a fresh
-//!   value). [`defaults`](crate::field::LcfStruct::defaults) already does.
-//! - With the `serde` feature enabled, the struct **must** derive `Serialize`/`Deserialize`, as
-//!   above. The generated field carries `serde` attributes, and that attribute only exists where
-//!   a `serde` derive registers it.
-//!
-//! Field types are ordinary Rust types, and the codec is chosen
-//! by [`LcfField`](crate::field::LcfField). [`Packed<i16>`](crate::field::Packed) (a raw packed
-//! array) and [`List<T>`](crate::field::List) (a counted list of id-prefixed chunk streams) are
-//! distinct types precisely because they are different wire forms.
-//!
-//! | Declaration | Wire form |
-//! |---|---|
-//! | `i32` | compressed integer |
-//! | `bool` | compressed integer on read, one byte on write |
-//! | `u8`, `i8`, `i16`, `u32`, `f64` | fixed-width little-endian |
-//! | `DbStr<'a>` | raw bytes; the chunk length *is* the length |
-//! | `BitArray<'a>` | one byte per boolean |
-//! | `Packed<T>` | packed array, count derived from chunk length |
-//! | `List<T>` | `varint(count)` then id-prefixed chunk streams |
-//! | any `LcfStruct` | a nested chunk stream |
-//! | a `lcf_flags!` struct | bit-packed booleans, LSB first |
-//!
-//! # Per-field modifiers
-//!
-//! - `= expr` - explicit default. Without it the field's
-//!   [`field_default`](crate::field::LcfField::field_default) is used.
-//! - `persist` - write the chunk even when it equals its default.
-//! - `persist2k` - `persist`, but only under RPG Maker 2000; under 2003 the field is elided at
-//!   its default like any other. Exactly two fields need it: `Terms::encounter` (chunk 0x01) and
-//!   `Terms::escape_success` (chunk 0x03).
-//! - `is2k3` - the field exists only in RPG Maker 2003; skip it entirely when writing 2000.
-//! - `size = 0xNN` - emit a companion chunk `0xNN` holding this field's **byte length**.
-//! - `count = 0xNN` - emit a companion chunk `0xNN` holding this field's **element count**.
-//! - `size_persist` / `count_persist` - as above, but never elided.
-//! - `db_version` - the one field ([`DatabaseVersion`](crate::raw::DatabaseVersion)) that is
-//!   always written under RPG Maker 2003 and elided under 2000.
-//!
-//! A companion chunk is read and discarded (the chunk length already gives the payload size) but
-//! written back, and elided by its own element count, not its sibling's value. Its id is one below
-//! the sibling's, so declaring it as a modifier keeps the emitted order without a separate field.
-//!
-//! # No engine-dependent defaults
-//!
-//! Three `Actor` fields look, from the schema tables, as though their default depends on the
-//! engine ("50 under 2000, 99 under 2003"). It does not: the schema stores a `-1` sentinel for
-//! all three, and the per-engine value is substituted afterwards by
-//! [`Setup::setup`](crate::setup::Setup::setup), a separate, opt-in step.
+//! See [`lcf_enum!`](crate::lcf_enum) for named values and [`lcf_flags!`](crate::lcf_flags) for flags.
 
 /// Define a chunked LCF struct.
 ///
-/// See the [module docs](self) for the syntax.
+/// ```rust
+/// # use rm2k::lcf_struct;
+/// lcf_struct! {
+///     /// RPG::Learning
+///     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+///     pub struct Learning indexed {
+///         0x01 level:    i32 = 1,
+///         0x02 skill_id: i32 = 1,
+///     }
+/// }
+/// ```
+///
+/// Every generated struct carries a `pub unknown_chunks` field of type
+/// [`UnknownChunks`](crate::field::UnknownChunks). A chunk whose id matches no field is kept verbatim, anchored next to the last field
+/// that *was* recognised, and written back in that position - so a file carrying ids this schema
+/// does not know still round-trips byte-for-byte. It is still reported as a
+/// [`DiagKind::UnknownChunk`](crate::diag::DiagKind::UnknownChunk): preserved is not understood.
+///
+/// Two consequences for callers of this macro:
+///
+/// - A struct literal must initialise `unknown_chunks` (`UnknownChunks::new()` for a fresh
+///   value). [`defaults`](crate::field::LcfStruct::defaults) already does.
+/// - With the `serde` feature enabled, the struct **must** derive `Serialize`/`Deserialize`, as
+///   above. The generated field carries `serde` attributes, and that attribute only exists where
+///   a `serde` derive registers it.
+///
+/// Field types are ordinary Rust types, and the codec is chosen
+/// by [`LcfField`](crate::field::LcfField). [`Packed<i16>`](crate::field::Packed) (a raw packed
+/// array) and [`List<T>`](crate::field::List) (a counted list of id-prefixed chunk streams) are
+/// distinct types precisely because they are different wire forms.
+///
+/// | Declaration | Wire form |
+/// |---|---|
+/// | `i32` | compressed integer |
+/// | `bool` | compressed integer on read, one byte on write |
+/// | `u8`, `i8`, `i16`, `u32`, `f64` | fixed-width little-endian |
+/// | `DbStr<'a>` | raw bytes; the chunk length *is* the length |
+/// | `BitArray<'a>` | one byte per boolean |
+/// | `Packed<T>` | packed array, count derived from chunk length |
+/// | `List<T>` | `varint(count)` then id-prefixed chunk streams |
+/// | any `LcfStruct` | a nested chunk stream |
+/// | a `lcf_flags!` struct | bit-packed booleans, LSB first |
+///
+/// # Per-field modifiers
+///
+/// - `= expr` - explicit default. Without it the field's
+///   [`field_default`](crate::field::LcfField::field_default) is used.
+/// - `persist` - write the chunk even when it equals its default.
+/// - `persist2k` - `persist`, but only under RPG Maker 2000; under 2003 the field is elided at
+///   its default like any other. Exactly two fields need it: `Terms::encounter` (chunk 0x01) and
+///   `Terms::escape_success` (chunk 0x03).
+/// - `is2k3` - the field exists only in RPG Maker 2003; skip it entirely when writing 2000.
+/// - `size = 0xNN` - emit a companion chunk `0xNN` holding this field's **byte length**.
+/// - `count = 0xNN` - emit a companion chunk `0xNN` holding this field's **element count**.
+/// - `size_persist` / `count_persist` - as above, but never elided.
+/// - `db_version` - the one field ([`DatabaseVersion`](crate::raw::DatabaseVersion)) that is
+///   always written under RPG Maker 2003 and elided under 2000.
+///
+/// A companion chunk is read and discarded (the chunk length already gives the payload size) but
+/// written back, and elided by its own element count, not its sibling's value. Its id is one below
+/// the sibling's, so declaring it as a modifier keeps the emitted order without a separate field.
 #[macro_export]
 macro_rules! lcf_struct {
     // Four entry forms: with or without a lifetime, indexed or not. They differ only in what they
@@ -185,9 +196,8 @@ macro_rules! lcf_struct {
             fn default_heap_bytes(engine: $crate::engine::Engine) -> usize {
                 0 $(
                     + {
-                        // Annotated so a `vec!` default gets the field's element type.
-                        let value: $fty = $crate::lcf_struct!(@default engine, $fty $(, $default)?);
-                        $crate::field::LcfField::heap_bytes(&value)
+                        let value = $crate::lcf_struct!(@default engine, $fty $(, $default)?);
+                        $crate::field::FieldDefault::<$fty>::heap_bytes(&value)
                     }
                 )*
             }
@@ -197,7 +207,9 @@ macro_rules! lcf_struct {
                 Self {
                     $($id_init)*
                     $(
-                        $fname: $crate::lcf_struct!(@default engine, $fty $(, $default)?),
+                        $fname: $crate::field::FieldDefault::<$fty>::into_field(
+                            $crate::lcf_struct!(@default engine, $fty $(, $default)?),
+                        ),
                     )*
                     unknown_chunks: $crate::field::UnknownChunks::new(),
                 }
@@ -254,24 +266,10 @@ macro_rules! lcf_struct {
                 let mut total = self.unknown_chunks.total_size();
                 $(
                     {
-                        let allowed = true
-                            $( && $crate::lcf_struct!(@allow engine, $flag $(= $fval)?) )*;
+                        $crate::lcf_struct!(@plan self, engine, $fty, [$($default)?], $fname,
+                            [$($flag $(= $fval)?),*], allowed, fdefault, write_field, len);
 
                         if allowed {
-                            let fdefault =
-                                $crate::lcf_struct!(@default engine, $fty $(, $default)?);
-                            let write_field = (false
-                                $( || $crate::lcf_struct!(@force engine, $flag $(= $fval)?) )*)
-                                || $crate::field::LcfField::lcf_differs(&self.$fname, &fdefault);
-                            let need_size = write_field
-                                $( || $crate::lcf_struct!(@companion_needs_size
-                                    self, fdefault, $fname, $flag $(= $fval)?) )*;
-                            let len = if need_size {
-                                $crate::field::LcfField::lcf_size(&self.$fname, engine)
-                            } else {
-                                0
-                            };
-
                             $(
                                 total += $crate::lcf_struct!(@companion_size
                                     self, fdefault, len, $fname, $flag $(= $fval)?);
@@ -303,29 +301,10 @@ macro_rules! lcf_struct {
                 let mut __slot = 1usize;
                 $(
                     {
-                        // Each modifier contributes one term, so the rules stay linear in the
-                        // number of modifiers rather than combinatorial in them.
-                        let allowed = true
-                            $( && $crate::lcf_struct!(@allow engine, $flag $(= $fval)?) )*;
+                        $crate::lcf_struct!(@plan self, engine, $fty, [$($default)?], $fname,
+                            [$($flag $(= $fval)?),*], allowed, fdefault, write_field, len);
 
                         if allowed {
-                            // Only this field's default is materialised, and only when reachable.
-                            // liblcf builds a whole default struct per object written
-                            // (`StructDefault<S>::make`), allocating per array-valued default.
-                            let fdefault =
-                                $crate::lcf_struct!(@default engine, $fty $(, $default)?);
-                            let write_field = (false
-                                $( || $crate::lcf_struct!(@force engine, $flag $(= $fval)?) )*)
-                                || $crate::field::LcfField::lcf_differs(&self.$fname, &fdefault);
-                            let need_size = write_field
-                                $( || $crate::lcf_struct!(@companion_needs_size
-                                    self, fdefault, $fname, $flag $(= $fval)?) )*;
-                            let len = if need_size {
-                                $crate::field::LcfField::lcf_size(&self.$fname, engine)
-                            } else {
-                                0
-                            };
-
                             // A companion's id is always directly below its sibling's, so
                             // emitting it here keeps the stream in the order liblcf produces.
                             $(
@@ -400,6 +379,31 @@ macro_rules! lcf_struct {
     (@owned_ty $n:ident static) => { $n<'static> };
     (@owned_ty $n:ident) => { $n };
 
+    // What `body_size` and `write_body` both need to know about one field: may it be written for this
+    // engine, is it written, and how long is its payload. Shared so the two cannot drift apart. The
+    // names come from the caller, which is the only way a macro can bind variables it then uses.
+    //
+    // Only this field's default is materialised, and only when needed to decide omission (skipped
+    // for `persist` fields without a conditional companion). Each modifier contributes one term, so
+    // the rules stay linear in the number of modifiers rather than combinatorial in them.
+    (@plan $self:ident, $e:ident, $fty:ty, [$($default:expr)?], $fname:ident,
+        [$($flag:ident $(= $fval:literal)?),*], $allowed:ident, $fdefault:ident, $write_field:ident, $len:ident) => {
+        let $allowed = true $( && $crate::lcf_struct!(@allow $e, $flag $(= $fval)?) )*;
+        let forced = $allowed && (false $( || $crate::lcf_struct!(@force $e, $flag $(= $fval)?) )*);
+        let need_default = $allowed
+            && (!forced $( || $crate::lcf_struct!(@companion_needs_default $flag $(= $fval)?) )*);
+        let $fdefault = need_default.then(|| $crate::lcf_struct!(@default $e, $fty $(, $default)?));
+        let $write_field = forced
+            || $fdefault.as_ref().is_some_and(|d| $crate::field::FieldDefault::differs_from(d, &$self.$fname));
+        let need_size = $write_field
+            $( || $crate::lcf_struct!(@companion_needs_size $self, $fdefault, $fname, $flag $(= $fval)?) )*;
+        let $len = if need_size {
+            $crate::field::LcfField::lcf_size(&$self.$fname, $e)
+        } else {
+            0
+        };
+    };
+
     // This field's default: the schema's explicit value, or the type's own.
     //
     // Per field, not a whole default struct: liblcf's `StructDefault<S>::make` allocates per object.
@@ -442,10 +446,21 @@ macro_rules! lcf_struct {
     (@is_companion $id:ident, db_version) => { false };
     (@is_companion $id:ident, is2k3) => { false };
 
+    // Does this companion need the field's default to decide whether to emit?
+    (@companion_needs_default size = $c:literal) => { true };
+    (@companion_needs_default count = $c:literal) => { true };
+    (@companion_needs_default size_persist = $c:literal) => { false };
+    (@companion_needs_default count_persist = $c:literal) => { false };
+    (@companion_needs_default persist) => { false };
+    (@companion_needs_default persist2k) => { false };
+    (@companion_needs_default db_version) => { false };
+    (@companion_needs_default is2k3) => { false };
+
     // Does emitting this companion chunk need the sibling's `lcf_size`?
     (@companion_needs_size $self:ident, $d:ident, $f:ident, size = $c:literal) => {
-        $crate::field::LcfField::element_count(&$self.$f)
-            != $crate::field::LcfField::element_count(&$d)
+        $d.as_ref().is_some_and(|d| {
+            $crate::field::FieldDefault::count_differs(d, &$self.$f)
+        })
     };
     (@companion_needs_size $self:ident, $d:ident, $f:ident, size_persist = $c:literal) => { true };
     (@companion_needs_size $self:ident, $d:ident, $f:ident, count = $c:literal) => { false };
@@ -457,9 +472,9 @@ macro_rules! lcf_struct {
 
     // Encoded byte length of the companion chunk, if emitted.
     (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, size = $c:literal) => {
-        if $crate::field::LcfField::element_count(&$self.$f)
-            != $crate::field::LcfField::element_count(&$d)
-        {
+        if $d.as_ref().is_some_and(|d| {
+            $crate::field::FieldDefault::count_differs(d, &$self.$f)
+        }) {
             $crate::lcf_struct!(@companion_wire_len $c, $len)
         } else {
             0
@@ -469,9 +484,9 @@ macro_rules! lcf_struct {
         $crate::lcf_struct!(@companion_wire_len $c, $len)
     };
     (@companion_size $self:ident, $d:ident, $len:ident, $f:ident, count = $c:literal) => {
-        if $crate::field::LcfField::element_count(&$self.$f)
-            != $crate::field::LcfField::element_count(&$d)
-        {
+        if $d.as_ref().is_some_and(|d| {
+            $crate::field::FieldDefault::count_differs(d, &$self.$f)
+        }) {
             $crate::lcf_struct!(@companion_wire_len $c,
                 $crate::field::LcfField::element_count(&$self.$f))
         } else {
@@ -499,9 +514,9 @@ macro_rules! lcf_struct {
     // from whether the sibling is written. Seven of the 32 companions carry `PersistIfDefault`,
     // hence the `_persist` variants.
     (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, size = $c:literal) => {
-        if $crate::field::LcfField::element_count(&$self.$f)
-            != $crate::field::LcfField::element_count(&$d)
-        {
+        if $d.as_ref().is_some_and(|d| {
+            $crate::field::FieldDefault::count_differs(d, &$self.$f)
+        }) {
             $crate::lcf_struct!(@emit_companion $s, $c, $len);
         }
     };
@@ -509,9 +524,9 @@ macro_rules! lcf_struct {
         $crate::lcf_struct!(@emit_companion $s, $c, $len);
     };
     (@companion $s:ident, $self:ident, $d:ident, $len:ident, $f:ident, count = $c:literal) => {
-        if $crate::field::LcfField::element_count(&$self.$f)
-            != $crate::field::LcfField::element_count(&$d)
-        {
+        if $d.as_ref().is_some_and(|d| {
+            $crate::field::FieldDefault::count_differs(d, &$self.$f)
+        }) {
             $crate::lcf_struct!(@emit_companion $s, $c,
                 $crate::field::LcfField::element_count(&$self.$f));
         }
@@ -551,11 +566,9 @@ macro_rules! lcf_struct {
 /// }
 /// ```
 ///
-/// Writing a 2000 file **skips** 2003-only flags, shifting every later flag down a bit. Reading
-/// does **not** skip them: fields fill in declaration order from consecutive bits, whatever the
-/// engine. So a 2003 bundle written as 2000 and read back does not round-trip its *values*. That
-/// is a liblcf bug, but files in the wild carry it, and reproducing it keeps *bytes* round-tripping.
-/// Do not "fix" this without a corpus to check against.
+/// Every flag keeps its bit position. Writing a 2000 file leaves a 2003-only flag's bit clear rather than
+/// shifting the later flags down, and the width ends at the last flag written for that engine. Reading
+/// fills the flags in declaration order from consecutive bits, whatever the engine.
 #[macro_export]
 macro_rules! lcf_flags {
     (
@@ -623,10 +636,13 @@ macro_rules! lcf_flags {
 
             #[allow(unused_variables)]
             fn lcf_size(&self, engine: $crate::engine::Engine) -> u32 {
+                // Bits keep their position, so the width runs to the last flag written for `engine`.
                 let mut bits = 0u32;
+                let mut index = 0u32;
                 $(
+                    index += 1;
                     if $crate::lcf_flags!(@allow engine $(, $f2k3)?) {
-                        bits += 1;
+                        bits = index;
                     }
                 )*
                 bits.div_ceil(8)
@@ -638,20 +654,23 @@ macro_rules! lcf_flags {
                 sink: &mut S,
                 engine: $crate::engine::Engine,
             ) -> ::core::result::Result<(), S::Error> {
+                // Same positions the reader uses; a skipped flag leaves its bit clear.
+                let width = $crate::field::LcfField::lcf_size(self, engine);
                 let mut byte = 0u8;
                 let mut bit = 0u32;
                 $(
                     if $crate::lcf_flags!(@allow engine $(, $f2k3)?) {
-                        byte |= u8::from(self.$fname) << bit;
-                        bit += 1;
-                        if bit == 8 {
+                        byte |= u8::from(self.$fname) << (bit % 8);
+                    }
+                    bit += 1;
+                    if bit % 8 == 0 {
+                        if bit / 8 <= width {
                             sink.write(&[byte])?;
-                            byte = 0;
-                            bit = 0;
                         }
+                        byte = 0;
                     }
                 )*
-                if bit != 0 {
+                if bit % 8 != 0 && bit.div_ceil(8) <= width {
                     sink.write(&[byte])?;
                 }
                 ::core::result::Result::Ok(())

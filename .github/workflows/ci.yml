@@ -16,14 +16,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  NIGHTLY: nightly-2026-12-05
   CARGO_TERM_COLOR: always
+  CC: clang
+  CXX: clang++
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
 
 jobs:
   lint:
     name: Formatting and clippy
-    timeout-minutes: 20
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,8 +49,11 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }})
-    timeout-minutes: 45
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -61,13 +66,19 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - run: cargo test --locked --workspace --no-fail-fast
       - run: cargo test --locked --workspace --all-features --no-fail-fast
 
   features:
     name: Feature builds
-    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -78,21 +89,27 @@ jobs:
           targets: thumbv7m-none-eabi
       - uses: Swatinem/rust-cache@v2
       - name: no_std
-        run: cargo check --locked --all-targets -p rm2k-lib --no-default-features
+        run: |
+          cargo check --locked --all-targets -p rm2k-lib --no-default-features
+          cargo test --locked -p rm2k-lib --no-default-features --test wire --test cursor --test event --test diag --test engine --test sink
       - name: alloc
-        run: cargo check --locked --all-targets -p rm2k-lib --no-default-features --features alloc
+        run: |
+          cargo check --locked --all-targets -p rm2k-lib --no-default-features --features alloc
+          cargo test --locked -p rm2k-lib --no-default-features --features alloc --tests
       - name: serde
         run: cargo test --no-fail-fast --locked -p rm2k-lib --features serde
       - name: serde without std
-        run: cargo check --locked -p rm2k-lib --no-default-features --features serde --target thumbv7m-none-eabi
+        run: |
+          cargo check --locked -p rm2k-lib --no-default-features --features serde --target thumbv7m-none-eabi
+          cargo test --no-fail-fast --locked -p rm2k-lib --no-default-features --features serde --tests
       - run: cargo build --locked -p rm2k-capi --lib --no-default-features --target thumbv7m-none-eabi
       - name: C library without std
         run: cargo build --locked -p rm2k-capi --no-default-features
 
   msrv:
     name: MSRV (1.85)
-    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -107,11 +124,146 @@ jobs:
       - run: cargo check --locked -p rm2k-capi --lib --all-features
       - run: cargo check --locked -p rm2k-capi --lib --no-default-features
       - run: cargo check --locked -p rm2k-wasm --target wasm32-unknown-unknown --all-features
+      - run: cargo check --locked -p rm2k-python
+
+  python-musl:
+    name: Python wheel (musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64-unknown-linux-musl
+          manylinux: musllinux_1_2
+          args: --locked --manifest-path python/Cargo.toml --profile python-dist --out wheels --auditwheel repair
+      - name: Verify musl wheel on Alpine
+        run: |
+          python -m pip install abi3audit
+          abi3audit --strict --report wheels/*.whl
+          python3 python/tests/check_wheel.py wheels/*.whl
+          docker run --rm -v "$PWD:/io:ro" -w /io python:3.13-alpine \
+            sh -ec 'python -m pip install --no-index wheels/*-musllinux_1_2_x86_64.whl && python -I -m unittest discover -s python/tests -v'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-python-x86_64-unknown-linux-musl
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  python-wheels:
+    name: Python wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: x86_64
+          manylinux: '2_28'
+          before-script-linux: yum install -y clang
+          args: --locked -m python/Cargo.toml --profile python-dist --out wheels -i ${{ runner.os == 'Windows' && 'python' || 'python3.13' }} --auditwheel repair
+      - name: Check wheel tags and license
+        shell: bash
+        run: |
+          python -m pip install mypy abi3audit tomli
+          abi3audit --strict --report wheels/*.whl
+          python python/tests/check_wheel.py wheels/*.whl
+          python -m compileall -q python/examples
+          MYPYPATH=python/bindings python -m mypy python/examples --cache-dir target/mypy
+      - name: Build and verify source distribution
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install 'maturin>=1.16,<2'
+          maturin sdist -m python/Cargo.toml --out wheels
+          python -m pip wheel --no-deps wheels/*.tar.gz --wheel-dir target/sdist-wheel
+          python -m pip install --no-index --force-reinstall target/sdist-wheel/*.whl
+          python -I -m unittest discover -s python/tests -v
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-python-${{ runner.os }}
+          path: |
+            wheels/*.whl
+            wheels/*.tar.gz
+          if-no-files-found: error
+
+  python-test:
+    needs: python-wheels
+    name: CPython ${{ matrix.version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+    steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.version }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-python-${{ runner.os }}
+          path: wheels
+      - shell: bash
+        run: |
+          python -m pip install --no-index wheels/*.whl
+          python -I -m unittest discover -s python/tests -v
+          run() { python -I "python/examples/$1.py" "${@:2}"; }
+          fixtures=tests/fixtures
+          run basic "$fixtures/RPG_RT.ldb" "$RUNNER_TEMP/edited.ldb"
+          run edit_map "$fixtures/Map0001.lmu" "$RUNNER_TEMP/edited.lmu"
+          run edit_tree_map "$fixtures/RPG_RT.lmt" "$RUNNER_TEMP/edited.lmt"
+          run edit_save "$fixtures/Save01.lsd" "$RUNNER_TEMP/edited.lsd"
+          run custom_record
+          run actor_levels "$fixtures/RPG_RT.ldb"
+          run add_message "$fixtures/Map0001.lmu" "$RUNNER_TEMP/message.lmu"
+          run stream_save "$fixtures/RPG_RT.ldb" "$RUNNER_TEMP/streamed.ldb"
+          run walk_chunks "$fixtures/Map0001.lmu"
+          run dump_text "$fixtures"
+          run to_json "$fixtures/RPG_RT.ldb" "$RUNNER_TEMP/database.json"
+          run fixture_check "$fixtures"
 
   c-api:
     name: C API test
-    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -124,36 +276,67 @@ jobs:
         with:
           tool: cbindgen,cargo-c
       - run: cargo build --locked -p rm2k-capi --all-features
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      # cbindgen expands macros with `-Zunpretty`, which only nightly accepts.
       - run: cbindgen --config capi/cbindgen.toml --crate rm2k-capi --output target/capi/rm2k/rm2k.h
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.NIGHTLY }}
+      # Catches an example that no step below builds.
+      - name: Verify C example coverage
+        run: |
+          for file in capi/examples/*.c; do
+            case "$(basename "$file" .c)" in
+              basic|edit_map|edit_tree_map|walk_chunks|dump_text|fixture_check|edit_save|add_message|actor_levels|stream_save|custom_record|to_json) ;;
+              *) echo "Uncovered C example: $file"; exit 1 ;;
+            esac
+          done
       # Without a game directory the test runs only its standalone checks, which need no files.
-      - run: cc -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/debug/librm2k.a -lpthread -ldl -lm -o target/capi/c_api
+      - run: clang -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/debug/librm2k.a -lpthread -ldl -lm -o target/capi/c_api
       - name: Run C17 example
         run: |
-          cc -std=c17 -Wall -Wextra -Werror -Itarget/capi capi/examples/basic.c target/debug/librm2k.a -lpthread -ldl -lm -o target/basic
+          clang -std=c17 -Wall -Wextra -Werror -Itarget/capi capi/examples/basic.c target/debug/librm2k.a -lpthread -ldl -lm -o target/basic
           target/basic tests/fixtures/RPG_RT.ldb target/edited.ldb
+      - name: Run the other C17 examples
+        run: |
+          for name in edit_map edit_tree_map walk_chunks dump_text fixture_check edit_save add_message actor_levels stream_save custom_record; do
+            clang -std=c17 -Wall -Wextra -Werror -Itarget/capi -Icapi/examples "capi/examples/$name.c" target/debug/librm2k.a -lpthread -ldl -lm -o "target/$name"
+          done
+          target/edit_map tests/fixtures/Map0001.lmu "$RUNNER_TEMP/edited.lmu"
+          target/edit_tree_map tests/fixtures/RPG_RT.lmt "$RUNNER_TEMP/edited.lmt"
+          cp -r tests/fixtures/* "$RUNNER_TEMP"
+          target/edit_save "$RUNNER_TEMP/Save01.lsd" "$RUNNER_TEMP/edited.lsd"
+          target/add_message "$RUNNER_TEMP/Map0001.lmu" "$RUNNER_TEMP/message.lmu"
+          target/actor_levels tests/fixtures/RPG_RT.ldb
+          target/stream_save tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/streamed.ldb"
+          target/custom_record
+          target/walk_chunks tests/fixtures/Map0001.lmu
+          target/dump_text tests/fixtures/Map0001.lmu
+          target/fixture_check tests/fixtures/RPG_RT.ldb tests/fixtures/Map0001.lmu tests/fixtures/RPG_RT.lmt tests/fixtures/Save01.lsd
       - run: target/capi/c_api
       # The no_std build registers its own allocator, so it gets its own run. Its header is the same file.
       - run: cargo build --locked -p rm2k-capi --no-default-features --target-dir target/nostd
-      - run: cc -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/nostd/debug/librm2k.a -lpthread -ldl -lm -o target/capi/c_api_nostd
+      - run: clang -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/nostd/debug/librm2k.a -o target/capi/c_api_nostd
       - run: target/capi/c_api_nostd
 
       - name: Run the C JSON example
         run: |
-          cc -std=c17 -Itarget/capi capi/examples/to_json.c capi/examples/yyjson/yyjson.c target/debug/librm2k.a -lpthread -ldl -lm -o target/capi/to_json
+          clang -std=c17 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -c -Itarget/capi capi/examples/to_json.c -o target/capi/to_json.o
+          clang -std=c17 target/capi/to_json.o capi/examples/yyjson/yyjson.c target/debug/librm2k.a -lpthread -ldl -lm -o target/capi/to_json
           target/capi/to_json tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k.json"
           jq -e 'type == "object"' "$RUNNER_TEMP/rm2k.json"
       - name: C test against the installed library
         run: |
           PREFIX="$RUNNER_TEMP/capi-install"
-          cargo cinstall --locked -p rm2k-capi --prefix="$PREFIX" --libdir="$PREFIX/lib"
+          cargo +"$NIGHTLY" cinstall --locked -p rm2k-capi --prefix="$PREFIX" --libdir="$PREFIX/lib"
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
-          cc -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags rm2k) capi/tests/c_api.c $(pkg-config --libs rm2k) -o "$RUNNER_TEMP/capi_installed"
+          clang -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags rm2k) capi/tests/c_api.c $(pkg-config --libs rm2k) -o "$RUNNER_TEMP/capi_installed"
           LD_LIBRARY_PATH="$PREFIX/lib" "$RUNNER_TEMP/capi_installed"
 
   wasm:
     name: WASM tests
-    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -170,16 +353,22 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack
+      # Catches an example that no step below runs.
+      - name: Compile every Node.js example
+        shell: bash
+        run: for file in wasm/examples/*.mjs; do node --check "$file"; done
       - run: cargo clippy --locked -p rm2k-wasm --target wasm32-unknown-unknown --all-targets --all-features -- -D warnings
       # wasm-pack exits 0 even when no test runs, so require at least one passing test in each environment.
       - name: Node.js tests
         shell: bash
         run: |
+          set -o pipefail
           wasm-pack test --node wasm --locked --all-features 2>&1 | tee node.log
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' node.log
       - name: Chrome tests
         shell: bash
         run: |
+          set -o pipefail
           wasm-pack test --headless --chrome wasm --locked --all-features 2>&1 | tee chrome.log
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' chrome.log
 
@@ -189,7 +378,19 @@ jobs:
           node wasm/tests/node.mjs
       - name: Run Node.js example
         run: |
-          node wasm/examples/node.mjs tests/fixtures/RPG_RT.ldb target/edited.ldb
+          node wasm/examples/basic.mjs tests/fixtures/RPG_RT.ldb target/edited.ldb
+          cp -r tests/fixtures/* "$RUNNER_TEMP"
+          node wasm/examples/edit_map.mjs "$RUNNER_TEMP/Map0001.lmu" "$RUNNER_TEMP/map.out"
+          node wasm/examples/edit_tree_map.mjs "$RUNNER_TEMP/RPG_RT.lmt" "$RUNNER_TEMP/tree.out"
+          node wasm/examples/edit_save.mjs "$RUNNER_TEMP/Save01.lsd" "$RUNNER_TEMP/save.out"
+          node wasm/examples/add_message.mjs "$RUNNER_TEMP/Map0001.lmu" "$RUNNER_TEMP/message.out"
+          node wasm/examples/to_json.mjs "$RUNNER_TEMP/RPG_RT.ldb" "$RUNNER_TEMP/database.json"
+          node wasm/examples/dump_text.mjs tests/fixtures
+          node wasm/examples/actor_levels.mjs tests/fixtures/RPG_RT.ldb
+          node wasm/examples/stream_save.mjs tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/streamed-node.ldb"
+          node wasm/examples/walk_chunks.mjs tests/fixtures/Map0001.lmu
+          node wasm/examples/custom_record.mjs
+          node wasm/examples/fixture_check.mjs tests/fixtures
       - run: wasm-pack build --release --target web wasm --locked
       - name: Load browser example
         run: |
@@ -203,21 +404,22 @@ jobs:
         run: |
           cp LICENSE.md wasm/pkg/
           rm -f wasm/pkg/.gitignore
-          tar -czf rm2k-wasm.tar.gz -C wasm/pkg .
+          tar -czf rm2k-web-wasm32-unknown-unknown.tar.gz -C wasm/pkg .
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-wasm
-          path: rm2k-wasm.tar.gz
+          name: dist-web-wasm32-unknown-unknown
+          path: rm2k-web-wasm32-unknown-unknown.tar.gz
           if-no-files-found: error
 
   miri:
     name: Miri
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -228,12 +430,15 @@ jobs:
 
   asan:
     name: AddressSanitizer
-    timeout-minutes: 60
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_PANIC: unwind
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -244,11 +449,9 @@ jobs:
           tool: cbindgen
       - run: sudo apt-get update && sudo apt-get install -y clang
       # `-Zbuild-std` needs an explicit `--target`.
-      # `-Zbuild-std` rebuilds std under the dev profile, which is `panic = "abort"`, and the test harness needs unwinding.
       - name: Test under AddressSanitizer
         env:
           RUSTFLAGS: -Zsanitizer=address
-          CARGO_PROFILE_DEV_PANIC: unwind
         run: cargo test --no-fail-fast -Zbuild-std --locked --target x86_64-unknown-linux-gnu --tests --all-features -p rm2k-lib -p rm2k-capi
       - name: C test under AddressSanitizer
         env:
@@ -258,11 +461,11 @@ jobs:
           cbindgen --config capi/cbindgen.toml --crate rm2k-capi --output target/capi/rm2k/rm2k.h
           clang -std=c11 -Wall -Wextra -Werror -fsanitize=address -Itarget/capi capi/tests/c_api.c target/x86_64-unknown-linux-gnu/debug/librm2k.a -lpthread -ldl -lm -o target/capi/c_api_asan
           target/capi/c_api_asan
-          cargo build -Zbuild-std=core,alloc --locked --target x86_64-unknown-linux-gnu --no-default-features -p rm2k-capi --target-dir target/nostd-asan
+          CARGO_PROFILE_DEV_PANIC=abort cargo build -Zbuild-std=core,alloc --locked --target x86_64-unknown-linux-gnu --no-default-features -p rm2k-capi --target-dir target/nostd-asan
           clang -std=c11 -Wall -Wextra -Werror -fsanitize=address -Itarget/capi capi/tests/c_api.c target/nostd-asan/x86_64-unknown-linux-gnu/debug/librm2k.a -lpthread -ldl -lm -o target/capi/c_api_nostd_asan
           target/capi/c_api_nostd_asan
 
-  # The daily schedule lives in fuzz.yml, so that pushes here never queue behind or cancel it.
+  # The twice-weekly schedule lives in fuzz.yml, so that pushes here never queue behind or cancel it.
   fuzz:
     if: github.event_name != 'schedule'
     uses: ./.github/workflows/fuzz.yml
@@ -272,6 +475,7 @@ jobs:
   docs:
     name: Rustdoc (${{ matrix.features || 'default' }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -292,6 +496,7 @@ jobs:
   capi-docs:
     name: C binding docs (${{ matrix.features || 'default' }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -309,12 +514,9 @@ jobs:
       - run: cargo doc --locked --no-deps --target-dir target/capi-docs -p rm2k-capi ${{ matrix.features }}
 
   wasm-docs:
-    name: Wasm binding docs (${{ matrix.features || 'default' }})
+    name: Wasm binding docs
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        features: ["", "--features rm2k/std"]
+    timeout-minutes: 15
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
@@ -326,7 +528,7 @@ jobs:
           toolchain: stable
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo doc --locked --no-deps --target wasm32-unknown-unknown -p rm2k-wasm ${{ matrix.features }}
+      - run: cargo doc --locked --no-deps --target-dir target/wasm-docs --target wasm32-unknown-unknown -p rm2k-wasm
 
   examples:
     runs-on: ubuntu-24.04
@@ -340,14 +542,26 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --all-features --examples
+      - run: cargo run --locked --example basic -- tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k-rust-edited.ldb"
+      - run: cargo run --locked --example edit_map -- tests/fixtures/Map0001.lmu "$RUNNER_TEMP/rm2k-rust-edited.lmu"
+      - run: cargo run --locked --example edit_tree_map -- tests/fixtures/RPG_RT.lmt "$RUNNER_TEMP/rm2k-rust-edited.lmt"
+      - run: cargo run --locked --example edit_save -- tests/fixtures/Save01.lsd "$RUNNER_TEMP/rm2k-rust-edited.lsd"
+      - run: cargo run --locked --example actor_levels -- tests/fixtures/RPG_RT.ldb
+      - run: cargo run --locked --example add_message -- tests/fixtures/Map0001.lmu "$RUNNER_TEMP/rm2k-rust-message.lmu"
+      - run: cargo run --locked --example stream_save -- tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k-rust-streamed.ldb"
+      - run: cargo run --locked --example walk_chunks -- tests/fixtures/Map0001.lmu
       - run: cargo run --locked --example fixture_check -- tests/fixtures
       - run: cargo run --locked --example dump_text -- tests/fixtures
-      - run: cargo run --locked --features serde --example to_yaml -- tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k.yaml"
-      - run: test -s "$RUNNER_TEMP/rm2k.yaml"
+      - run: cargo run --locked --example custom_record
+      - run: cargo run --locked --features serde --example to_json -- tests/fixtures/RPG_RT.ldb "$RUNNER_TEMP/rm2k-rust.json"
+      - run: test -s "$RUNNER_TEMP/rm2k-rust.json"
 
   dist:
     name: C archive (${{ matrix.target }}, ${{ matrix.variant }})
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -374,6 +588,12 @@ jobs:
             libs: rm2k.dll rm2k.dll.lib rm2k.lib rm2k.pdb
             flags: "--no-default-features"
     steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -385,18 +605,26 @@ jobs:
         with:
           tool: cbindgen
       - run: cargo build --locked --profile dist -p rm2k-capi ${{ matrix.flags }}
+      # pwsh is the Windows default, where "$GITHUB_ENV" is empty.
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
+        shell: bash
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+        shell: bash
       - name: Package
         shell: bash
+        env:
+          # cbindgen expands macros with `-Zunpretty`, which only nightly accepts.
+          RUSTUP_TOOLCHAIN: ${{ env.NIGHTLY }}
         run: |
           mkdir -p stage/include/rm2k stage/lib
           cbindgen --config capi/cbindgen.toml --crate rm2k-capi --output stage/include/rm2k/rm2k.h
           for lib in ${{ matrix.libs }}; do cp "target/dist/$lib" stage/lib/; done
           cp LICENSE.md stage/
-          tar -czf "rm2k-${{ matrix.target }}-${{ matrix.variant }}.tar.gz" -C stage .
+          tar -czf "rm2k-${{ matrix.variant }}-${{ matrix.target }}.tar.gz" -C stage .
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-${{ matrix.target }}-${{ matrix.variant }}
-          path: rm2k-${{ matrix.target }}-${{ matrix.variant }}.tar.gz
+          name: dist-${{ matrix.variant }}-${{ matrix.target }}
+          path: rm2k-${{ matrix.variant }}-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   tsan:
@@ -409,6 +637,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}

@@ -1,5 +1,3 @@
-//! Tests for `rm2k::cursor` - `Cursor`, `Ctx`, `Chunk` and `ChunkIter`.
-
 use rm2k::{
     ChunkIter, Ctx, Cursor, Engine, ListWalker, NullSink, SliceSink,
     diag::{DiagKind, Diagnostic, StrictSink},

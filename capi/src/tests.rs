@@ -1,6 +1,3 @@
-//! The C ABI, called from Rust the way a C caller calls it. Miri runs these, so they also check the
-//! raw-pointer handling of each entry point they reach.
-
 #[path = "../../tests/common/samples.rs"]
 mod samples;
 
@@ -68,6 +65,22 @@ fn null_and_empty_inputs_are_errors() {
     let handle = unsafe { rm2k_map_load(empty.as_ptr(), 0, ptr::null_mut(), &raw mut err) };
     assert!(handle.is_null());
     assert_eq!(err, Rm2kError::UnexpectedEof);
+}
+
+#[test]
+fn a_failed_init_leaves_an_iterator_that_reads_nothing() {
+    let mut iter = MaybeUninit::<Rm2kChunkIter>::uninit();
+    // A NULL pointer with a non-zero length is an invalid buffer.
+    assert!(!unsafe { rm2k_chunk_iter_init(iter.as_mut_ptr(), ptr::null(), 4, 0) });
+    assert!(!unsafe { rm2k_chunk_iter_next(iter.as_mut_ptr(), ptr::null_mut(), ptr::null_mut()) });
+
+    let mut commands = MaybeUninit::<Rm2kEventCommands>::uninit();
+    assert!(!unsafe { rm2k_event_commands_init(commands.as_mut_ptr(), ptr::null(), 4, 0) });
+    assert!(!unsafe { rm2k_event_commands_next(commands.as_mut_ptr(), ptr::null_mut(), ptr::null_mut()) });
+
+    let mut lists = MaybeUninit::<Rm2kCommandLists>::uninit();
+    assert!(!unsafe { rm2k_command_lists_init(lists.as_mut_ptr(), 9, ptr::null(), 0, 0, ptr::null_mut()) });
+    assert!(!unsafe { rm2k_command_lists_next(lists.as_mut_ptr(), ptr::null_mut(), ptr::null_mut()) });
 }
 
 #[test]
@@ -147,10 +160,6 @@ round_trip!(
 );
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
 fn preserve_header_controls_the_magic() {
     let canonical = database_bytes();
     let mut altered = canonical.clone();
@@ -212,6 +221,41 @@ fn kind_names_are_static_and_unknown_codes_are_unknown_chunks() {
 
     let unknown = unsafe { CStr::from_ptr(rm2k_diagnostic_kind_name(u8::MAX)) };
     assert_eq!(unknown.to_str(), Ok(DiagKind::UnknownChunk.as_str()));
+}
+
+#[test]
+fn every_kind_name_matches_its_diag_kind() {
+    for kind in DiagKind::ALL {
+        let name = unsafe { CStr::from_ptr(rm2k_diagnostic_kind_name(diag_kind_index(kind))) };
+        assert_eq!(name.to_str(), Ok(kind.as_str()));
+    }
+}
+
+#[cfg_attr(miri, ignore)]
+#[test]
+fn a_spent_budget_fails_the_load_with_or_without_a_collector() {
+    // A million empty events, each two bytes, exceed the struct budget.
+    let mut payload = Vec::new();
+    let count = 1_000_000u32;
+    let mut buf = [0u8; MAX_VARINT_LEN];
+    let len = rm2k::wire::encode_varint(count, &mut buf);
+    payload.extend_from_slice(&buf[..len]);
+    for _ in 0..count {
+        payload.extend_from_slice(&[1, 0]);
+    }
+    let mut file = b"\x0aLcfMapUnit\x51".to_vec();
+    let len = rm2k::wire::encode_varint(payload.len() as u32, &mut buf);
+    file.extend_from_slice(&buf[..len]);
+    file.extend_from_slice(&payload);
+    file.push(0);
+
+    for collector in [ptr::null_mut(), rm2k_diagnostics_new()] {
+        let mut err = Rm2kError::Ok;
+        let handle = unsafe { rm2k_map_load(file.as_ptr(), file.len(), collector, &raw mut err) };
+        assert!(handle.is_null());
+        assert_eq!(err, Rm2kError::Strict);
+        unsafe { rm2k_diagnostics_free(collector) };
+    }
 }
 
 #[test]
@@ -377,14 +421,9 @@ fn walks_map_events_through_the_c_api() {
 }
 
 #[test]
-fn the_allocator_hook_is_accepted_under_std() {
-    unsafe extern "C" fn alloc(_size: usize, _align: usize) -> *mut u8 {
-        ptr::null_mut()
-    }
-    unsafe extern "C" fn free(_ptr: *mut u8, _size: usize, _align: usize) {}
-    // Under `std` the host's hooks are not used, so registering them does nothing. The stub above
-    // returns NULL, so a load that used it would fail.
-    unsafe { rm2k_set_allocator(alloc, free) };
+fn incomplete_allocator_registration_keeps_the_system_allocator() {
+    assert!(!unsafe { rm2k_set_allocator(None, None) });
+    unsafe { rm2k_set_panic_handler(None) };
     let bytes = database_bytes();
     let mut err = Rm2kError::Ok;
     let handle = unsafe { rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), &raw mut err) };
@@ -452,12 +491,6 @@ fn every_diagnostic_kind_has_its_own_code() {
     codes.sort_unstable();
     codes.dedup();
     assert_eq!(codes.len(), DiagKind::ALL.len(), "every kind needs its own code");
-}
-
-#[test]
-fn a_diagnostic_is_send_and_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<Rm2kDiagnostic>();
 }
 
 #[test]
@@ -943,4 +976,346 @@ fn all_parameters_are_read_in_one_call() {
         unsafe { rm2k_event_command_params(&raw const null_params_cmd, empty_out.as_mut_ptr(), 2) },
         0
     );
+}
+
+#[test]
+fn edits_reach_the_saved_bytes() {
+    let mut map = Map::defaults(Engine::R2K);
+    let mut event = rm2k::rpg::Event::defaults(Engine::R2K);
+    event.id = 1;
+    let mut page = rm2k::rpg::EventPage::defaults(Engine::R2K);
+    page.id = 1;
+    event.pages.push(page);
+    map.events.push(event);
+    let bytes = file::to_vec(|out| file::save_map(&map, out, Engine::R2K, SaveOpt::default(), b""));
+
+    unsafe {
+        let handle = rm2k_map_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), ptr::null_mut());
+        assert!(!rm2k_map_set_page_trigger(handle, 0, 1, 0, 7));
+        assert!(!rm2k_map_set_page_trigger(handle, 0, 0, 5, 7));
+        assert!(!rm2k_map_set_page_trigger(handle, 0, 0, 0, -1));
+        assert!(rm2k_map_set_page_trigger(handle, 0, 0, 1, 7));
+        let text = b"Welcome!";
+        let params = [7];
+        assert!(rm2k_map_insert_command(
+            handle,
+            0,
+            0,
+            0,
+            10110,
+            0,
+            text.as_ptr(),
+            text.len(),
+            params.as_ptr(),
+            1
+        ));
+        assert!(!rm2k_map_insert_command(
+            handle,
+            0,
+            0,
+            9,
+            10110,
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0
+        ));
+        assert!(!rm2k_map_insert_command(
+            handle,
+            1,
+            0,
+            0,
+            10110,
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0
+        ));
+        let mut len = 0;
+        let saved = rm2k_map_save(handle, 0, true, &raw mut len);
+        let saved = take(saved, len);
+        rm2k_map_free(handle);
+
+        let copy = file::load_map(&saved).unwrap().value;
+        let page = &copy.events[0].pages[0];
+        assert_eq!(page.trigger, rm2k::rpg::enums::EventPageTrigger::TOUCHED);
+        assert!(page.condition.flags.switch_a);
+        assert_eq!(page.condition.switch_a_id, 7);
+        let command = &page.event_commands.0[0];
+        assert_eq!((command.code, command.string.as_bytes()), (10110, &text[..]));
+        assert_eq!(command.parameters, params);
+    }
+}
+
+unsafe extern "C" fn append(ctx: *mut core::ffi::c_void, data: *const u8, len: usize) -> bool {
+    // SAFETY: the test passes a `Vec<u8>` as `ctx`, and `data` is valid for `len` bytes.
+    unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(slice::from_raw_parts(data, len)) };
+    true
+}
+
+#[test]
+fn a_streamed_database_matches_the_saved_one() {
+    let bytes = database_bytes();
+    unsafe {
+        let handle = rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), ptr::null_mut());
+        let mut streamed = Vec::<u8>::new();
+        assert!(rm2k_database_write(
+            handle,
+            0,
+            true,
+            Some(append),
+            (&raw mut streamed).cast()
+        ));
+        let mut len = 0;
+        let saved = rm2k_database_save(handle, 0, true, &raw mut len);
+        assert_eq!(streamed, take(saved, len));
+        rm2k_database_free(handle);
+    }
+}
+
+#[test]
+fn varints_round_trip() {
+    let mut bytes = [0; RM2K_MAX_VARINT_LEN];
+    let mut value = 0;
+    unsafe {
+        let len = rm2k_encode_varint(300, bytes.as_mut_ptr());
+        assert_eq!(rm2k_decode_varint(bytes.as_ptr(), len, &raw mut value), len);
+        assert_eq!(rm2k_decode_varint(bytes.as_ptr(), len - 1, &raw mut value), 0);
+    }
+    assert_eq!(value, 300);
+}
+
+#[test]
+fn uninitialized_out_pointers_are_sound() {
+    let mut db = rm2k::rpg::Database::defaults(Engine::R2K);
+    let mut actor = rm2k::rpg::Actor::defaults(Engine::R2K);
+    actor.id = 1;
+    actor.name = rm2k::DbStr::from_bytes(b"Hero");
+    db.actors.push(actor);
+    let bytes = rm2k::file::to_vec(|out| rm2k::file::save_database(&db, out, Engine::R2K, SaveOpt::default(), b""));
+    unsafe {
+        let mut err = MaybeUninit::<Rm2kError>::uninit();
+        let handle = rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), err.as_mut_ptr());
+        assert!(!handle.is_null());
+        assert_eq!(err.assume_init(), Rm2kError::Ok);
+
+        assert!(rm2k_database_setup(handle, 0));
+        let mut level = MaybeUninit::<i32>::uninit();
+        assert!(rm2k_database_actor_final_level(handle, 0, level.as_mut_ptr()));
+        assert!(level.assume_init() > 0);
+
+        let mut named = MaybeUninit::<Rm2kNamed>::uninit();
+        assert!(rm2k_database_list_get(
+            handle,
+            Rm2kDbList::Actors as u8,
+            0,
+            named.as_mut_ptr()
+        ));
+        let _ = named.assume_init();
+
+        let mut out_len = MaybeUninit::<usize>::uninit();
+        let saved = rm2k_database_save(handle, 0, true, out_len.as_mut_ptr());
+        assert!(!saved.is_null());
+        rm2k_buffer_free(saved, out_len.assume_init());
+
+        let mut varint_buf = MaybeUninit::<[u8; RM2K_MAX_VARINT_LEN]>::uninit();
+        let n = rm2k_encode_varint(300, varint_buf.as_mut_ptr().cast::<u8>());
+        let mut decoded = MaybeUninit::<u32>::uninit();
+        assert_eq!(
+            rm2k_decode_varint(varint_buf.as_ptr().cast::<u8>(), n, decoded.as_mut_ptr()),
+            n
+        );
+        assert_eq!(decoded.assume_init(), 300);
+
+        rm2k_database_free(handle);
+    }
+}
+
+#[test]
+fn streaming_write_never_passes_empty_slices_to_callback() {
+    unsafe extern "C" fn assert_non_empty(_ctx: *mut c_void, data: *const u8, len: usize) -> bool {
+        assert!(len > 0 && !data.is_null());
+        true
+    }
+    let bytes = database_bytes();
+    unsafe {
+        let handle = rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), ptr::null_mut());
+        assert!(rm2k_database_write(
+            handle,
+            0,
+            true,
+            Some(assert_non_empty),
+            ptr::null_mut()
+        ));
+        rm2k_database_free(handle);
+    }
+}
+
+#[test]
+fn save_gold_getter_and_setter_work() {
+    let mut save = rm2k::rpg::Save::defaults(Engine::R2K);
+    save.inventory.gold = 123;
+    let bytes = rm2k::file::to_vec(|out| rm2k::file::save_save(&save, out, Engine::R2K, SaveOpt::default(), b""));
+    unsafe {
+        let handle = rm2k_save_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), ptr::null_mut());
+        assert!(!handle.is_null());
+        assert_eq!(rm2k_save_gold(handle), 123);
+        assert!(rm2k_save_set_gold(handle, 456));
+        assert_eq!(rm2k_save_gold(handle), 456);
+        rm2k_save_free(handle);
+    }
+}
+
+#[test]
+fn database_write_aborts_on_callback_failure_and_invalid_args() {
+    unsafe extern "C" fn fail_immediately(ctx: *mut c_void, _data: *const u8, _len: usize) -> bool {
+        // SAFETY: the test passes a `usize` call counter as `ctx`.
+        unsafe { *ctx.cast::<usize>() += 1 };
+        false
+    }
+
+    let bytes = database_bytes();
+    unsafe {
+        let handle = rm2k_database_load(bytes.as_ptr(), bytes.len(), ptr::null_mut(), ptr::null_mut());
+        assert!(!handle.is_null());
+
+        let mut calls = 0usize;
+        assert!(!rm2k_database_write(
+            handle,
+            0,
+            true,
+            Some(fail_immediately),
+            (&raw mut calls).cast()
+        ));
+        assert_eq!(calls, 1, "write must stop immediately after callback returns false");
+
+        assert!(!rm2k_database_write(
+            ptr::null(),
+            0,
+            true,
+            Some(fail_immediately),
+            (&raw mut calls).cast()
+        ));
+        assert!(!rm2k_database_write(handle, 0, true, None, ptr::null_mut()));
+        assert!(!rm2k_database_write(
+            handle,
+            u8::MAX,
+            true,
+            Some(fail_immediately),
+            (&raw mut calls).cast()
+        ));
+        assert_eq!(calls, 1, "invalid arguments must fail before invoking callback");
+
+        rm2k_database_free(handle);
+    }
+}
+
+#[test]
+fn newer_c_exports_reject_null_zero_and_out_of_range_arguments() {
+    unsafe {
+        // Varint null pointers and >32-bit overflow (2^32 in 5 bytes).
+        assert_eq!(rm2k_encode_varint(300, ptr::null_mut()), 0);
+        let mut decoded = 99u32;
+        assert_eq!(rm2k_decode_varint(ptr::null(), 1, &raw mut decoded), 0);
+        let overflow_5 = [0x90u8, 0x80, 0x80, 0x80, 0x00];
+        assert_eq!(
+            rm2k_decode_varint(overflow_5.as_ptr(), overflow_5.len(), ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            rm2k_decode_varint(overflow_5.as_ptr(), overflow_5.len(), &raw mut decoded),
+            5
+        );
+        assert_eq!(decoded, 0);
+
+        // Database setup & final_level guards.
+        assert!(!rm2k_database_setup(ptr::null_mut(), 0));
+        let db_bytes = database_bytes();
+        let db = rm2k_database_load(db_bytes.as_ptr(), db_bytes.len(), ptr::null_mut(), ptr::null_mut());
+        assert!(!db.is_null());
+        assert!(!rm2k_database_setup(db, u8::MAX));
+        let mut level = 0i32;
+        assert!(!rm2k_database_actor_final_level(ptr::null(), 0, &raw mut level));
+        assert!(!rm2k_database_actor_final_level(db, 0, ptr::null_mut()));
+        assert!(!rm2k_database_actor_final_level(db, 999, &raw mut level));
+        rm2k_database_free(db);
+
+        // Save gold null handle guards.
+        assert_eq!(rm2k_save_gold(ptr::null()), 0);
+        assert!(!rm2k_save_set_gold(ptr::null_mut(), 50));
+
+        // Map trigger disable (switch_id == 0) and insert_command guards.
+        let mut map = Map::defaults(Engine::R2K);
+        let mut event = rm2k::rpg::Event::defaults(Engine::R2K);
+        event.id = 1;
+        let mut page = rm2k::rpg::EventPage::defaults(Engine::R2K);
+        page.id = 1;
+        event.pages.push(page);
+        map.events.push(event);
+        let map_bytes = file::to_vec(|out| file::save_map(&map, out, Engine::R2K, SaveOpt::default(), b""));
+        let map_handle = rm2k_map_load(map_bytes.as_ptr(), map_bytes.len(), ptr::null_mut(), ptr::null_mut());
+        assert!(!map_handle.is_null());
+
+        assert!(!rm2k_map_set_page_trigger(ptr::null_mut(), 0, 0, 0, 1));
+        assert!(rm2k_map_set_page_trigger(map_handle, 0, 0, 1, 7));
+        assert!(rm2k_map_set_page_trigger(map_handle, 0, 0, 0, 0));
+
+        assert!(!rm2k_map_insert_command(
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            10110,
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0
+        ));
+        assert!(!rm2k_map_insert_command(
+            map_handle,
+            0,
+            0,
+            0,
+            0,
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0
+        ));
+        assert!(!rm2k_map_insert_command(
+            map_handle,
+            0,
+            0,
+            0,
+            10110,
+            0,
+            ptr::null(),
+            1,
+            ptr::null(),
+            0
+        ));
+        assert!(!rm2k_map_insert_command(
+            map_handle,
+            0,
+            0,
+            0,
+            10110,
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            1
+        ));
+
+        let mut saved_len = 0;
+        let saved = rm2k_map_save(map_handle, 0, false, &raw mut saved_len);
+        let saved = take(saved, saved_len);
+        rm2k_map_free(map_handle);
+        let reloaded = file::load_map(&saved).unwrap().value;
+        assert!(!reloaded.events[0].pages[0].condition.flags.switch_a);
+    }
 }

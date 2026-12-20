@@ -2,7 +2,7 @@
 name = "rm2k-lib-fuzz"
 version = "0.0.0"
 publish = false
-edition = "2024"
+edition.workspace = true
 
 [[bin]]
 name = "load"
@@ -32,11 +32,21 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "json"
+path = "fuzz_targets/json.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 afl = "0.19.2"
 postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 rm2k-lib = { path = "..", features = ["serde"] }
 rm2k_capi = { package = "rm2k-capi", path = "../capi" }
+serde_json = { version = "1.0.157", default-features = false, features = [
+    "alloc",
+] }
 
 [lints]
 workspace = true
